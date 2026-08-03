@@ -55,7 +55,8 @@ class ProjectTreeDock(BaseDockWidget):
     def refresh(self, project) -> None:
         self.tree.clear()
         for filename in project.list_file_names():
-            item = QTreeWidgetItem([filename])
+            label = f"• {filename}" if filename in project.dirty else filename
+            item = QTreeWidgetItem([label])
             item.setData(0, Qt.ItemDataRole.UserRole, filename)
             self.tree.addTopLevelItem(item)
         self.remove_button.setEnabled(False)

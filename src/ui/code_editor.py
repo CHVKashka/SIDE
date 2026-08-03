@@ -12,7 +12,7 @@ from src.ui.lua_completion import (
     STATIC_COMPLETIONS,
     CompletionItem,
 )
-from src.ui.lua_completion_delegate import KIND_ROLE, CompletionItemDelegate, icon_for_kind
+from src.ui.lua_completion_delegate import KIND_COLUMN_WIDTH, KIND_ROLE, CompletionItemDelegate, icon_for_kind
 
 CURRENT_LINE_BACKGROUND = QColor("#2A2E38")
 
@@ -324,7 +324,16 @@ class CodeEditor(QPlainTextEdit):
     def _update_completer(self, force: bool) -> None:
         prefix = self._completion_prefix()
         member_of = self._member_context(len(prefix))
-        items = sorted(self._completion_items(member_of), key=lambda item: item.name.lower())
+        items = self._completion_items(member_of)
+        # Слово, которое пользователь только что печатает, само попадает в
+        # документ ещё до завершения ввода — без этого фильтра оно оказалось
+        # бы в списке кандидатов наравне с "myVar"/"myFunc" и, будучи точным
+        # совпадением с префиксом, сортировалось бы первым, из-за чего Enter
+        # молча "дополнял" бы слово само в себя.
+        items = sorted(
+            (item for item in items if item.name.lower() != prefix.lower()),
+            key=lambda item: item.name.lower(),
+        )
 
         if not force and len(prefix) < MIN_COMPLETION_PREFIX_LENGTH:
             self._completer.popup().hide()
@@ -350,7 +359,7 @@ class CodeEditor(QPlainTextEdit):
         rect.setWidth(
             self._completer.popup().sizeHintForColumn(0)
             + self._completer.popup().verticalScrollBar().sizeHint().width()
-            + 40
+            + KIND_COLUMN_WIDTH
         )
         self._completer.complete(rect)
 

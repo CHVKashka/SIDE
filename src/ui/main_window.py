@@ -1,7 +1,7 @@
 from pathlib import Path
 
 from PyQt6.QtCore import Qt, QTimer
-from PyQt6.QtGui import QColor, QIcon
+from PyQt6.QtGui import QColor, QIcon, QKeySequence
 from PyQt6.QtWidgets import (
     QApplication,
     QFileDialog,
@@ -15,21 +15,21 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
-from engine.simulator import Simulator
+from engine.simulator_network import SimulatorNetwork, compute_active_connections
 from src import recent_projects
+from src.modules.connections_dock import ConnectionsDock
 from src.modules.editor_dock import EditorDock
 from src.modules.input_dock import InputDock
 from src.modules.log_dock import LogDock
 from src.modules.monitor_dock import MonitorDock
 from src.modules.output_dock import OutputDock
 from src.modules.project_tree_dock import ProjectTreeDock
-from src.project import EXTENSION as PROJECT_EXTENSION
-from src.project import Project, ensure_extension
+from src.project import BroadcastConfig, Project, ReceiveConfig
+from src.ui.channel_picker_dialog import ChannelPickerDialog
 from src.ui.highlight_settings_dialog import HighlightSettingsDialog
+from src.ui.receive_channel_picker_dialog import ReceiveChannelPickerDialog
 from src.ui.theme_manager import load_active_theme
 from src.ui.theme_settings_dialog import ThemeSettingsDialog
-
-PROJECT_FILE_FILTER = f"Проекты StormworksIDE (*{PROJECT_EXTENSION})"
 
 APP_ICON = Path(__file__).resolve().parent.parent.parent / "Stormworks_IDE.ico"
 
@@ -57,6 +57,10 @@ class MainWindow(QMainWindow):
 
         self.project: Project | None = None
         self.current_file_name: str | None = None
+        # Пока True, self.editor_dock.editor.textChanged игнорируется —
+        # setPlainText() при загрузке файла тоже эмитит textChanged, и без
+        # этого флага загрузка файла помечала бы его "не сохранённым".
+        self._loading_file = False
 
         # Без центрального виджета QMainWindow не может корректно
         # пересчитывать размеры сплиттеров между областями доков —
@@ -115,8 +119,21 @@ class MainWindow(QMainWindow):
 
         file_menu.addSeparator()
 
-        save_action = file_menu.addAction("Сохранить")
-        save_action.triggered.connect(self._save_file)
+        # Ctrl+S — сохранить только текущий файл; Ctrl+Shift+S — сохранить
+        # все файлы проекта + метаданные (project.json) разом. Оба действия
+        # также добавлены напрямую в окно (self.addAction), а не только в
+        # это меню — иначе горячие клавиши не работали бы, пока меню закрыто:
+        # меню открывается только из кнопки на тулбаре, а не через QMenuBar.
+        save_file_action = file_menu.addAction("Сохранить файл")
+        save_file_action.setShortcut(QKeySequence.StandardKey.Save)
+        save_file_action.triggered.connect(self._save_current_file)
+        self.addAction(save_file_action)
+
+        save_project_action = file_menu.addAction("Сохранить проект")
+        save_project_action.setShortcut(QKeySequence("Ctrl+Shift+S"))
+        save_project_action.triggered.connect(self._save_project)
+        self.addAction(save_project_action)
+
         save_as_action = file_menu.addAction("Сохранить как…")
         save_as_action.triggered.connect(self._save_file_as)
 
@@ -188,7 +205,7 @@ class MainWindow(QMainWindow):
         self.pause_button.toggled.connect(self._on_pause_toggled)
         self.toolbar.addWidget(self.pause_button)
 
-        self._simulator: Simulator | None = None
+        self._network: SimulatorNetwork | None = None
         self._sim_timer = QTimer(self)
         self._sim_timer.setInterval(SIMULATION_TICK_MS)
         self._sim_timer.timeout.connect(self._simulation_tick)
@@ -204,7 +221,7 @@ class MainWindow(QMainWindow):
     def _on_pause_toggled(self, checked: bool) -> None:
         self.pause_button.setIcon(_icon(ICON_RESUME if checked else ICON_PAUSE))
         self.pause_button.setToolTip("Продолжить" if checked else "Пауза")
-        if self._simulator is None:
+        if self._network is None:
             return
         if checked:
             self._sim_timer.stop()
@@ -214,19 +231,31 @@ class MainWindow(QMainWindow):
             self.console_dock.append_pause("Симуляция продолжена.")
 
     def _start_simulation(self) -> None:
-        source = self.editor_dock.editor.toPlainText()
-        screen_width, screen_height = self.monitor_dock.selected_size()
-        simulator = Simulator(
-            on_print=self._log_console,
-            on_error=self._log_console_error,
-            screen_width=screen_width,
-            screen_height=screen_height,
-        )
-        if not simulator.load(source):
+        if self.project is None or self.current_file_name is None:
             self.run_button.setChecked(False)
             return
 
-        self._simulator = simulator
+        screen_width, screen_height = self.monitor_dock.selected_size()
+        network = SimulatorNetwork(
+            on_print=self._log_network_print,
+            on_error=self._log_network_error,
+            screen_width=screen_width,
+            screen_height=screen_height,
+        )
+        # Весь проект — сеть из виртуальных МК (по одному на lua-файл); для
+        # текущего открытого файла берём живой буфер редактора, а не
+        # сохранённое содержимое — как и раньше, несохранённые правки
+        # учитываются сразу.
+        sources = dict(self.project.files)
+        sources[self.current_file_name] = self.editor_dock.editor.toPlainText()
+        network.load(sources)
+
+        current_sim = network.simulators.get(self.current_file_name)
+        if current_sim is None or not current_sim.is_loaded:
+            self.run_button.setChecked(False)
+            return
+
+        self._network = network
         self.pause_button.setEnabled(True)
         self.pause_button.setChecked(False)
         self._sim_timer.start()
@@ -234,25 +263,31 @@ class MainWindow(QMainWindow):
 
     def _stop_simulation(self) -> None:
         self._sim_timer.stop()
-        self._simulator = None
+        self._network = None
         self.pause_button.setEnabled(False)
         self.pause_button.setChecked(False)
         self._log_console("Симуляция остановлена.")
 
     def _simulation_tick(self) -> None:
-        simulator = self._simulator
-        if simulator is None:
+        network = self._network
+        if network is None:
             return
 
-        self.input_dock.apply_to_bank(simulator.input_bank)
-        simulator.tick()
-        if self._simulator is None:
-            return  # выполнение остановилось из-за ошибки в середине тика
+        current_sim = network.simulators.get(self.current_file_name)
+        if current_sim is not None:
+            self.input_dock.apply_to_bank(current_sim.input_bank)  # ручные значения дока — сначала
 
-        self.output_dock.update_from_bank(simulator.output_bank)
-        self.monitor_dock.screen_widget.update_screen(
-            simulator.screen.commands, simulator.screen.width, simulator.screen.height
-        )
+        network.apply_routing(self.project)  # маршрутизация перетирает только "подключённые" каналы
+        network.tick_all()
+        if self._network is None:
+            return  # выполнение остановилось из-за ошибки в текущем файле в середине тика
+
+        current_sim = network.simulators.get(self.current_file_name)
+        if current_sim is not None:
+            self.output_dock.update_from_bank(current_sim.output_bank)
+            self.monitor_dock.screen_widget.update_screen(
+                current_sim.screen.commands, current_sim.screen.width, current_sim.screen.height
+            )
 
     def _log_console(self, message: str) -> None:
         self.console_dock.append_message(message)
@@ -260,6 +295,17 @@ class MainWindow(QMainWindow):
     def _log_console_error(self, message: str) -> None:
         self.console_dock.append_error(f"[Ошибка] {message}")
         self.run_button.setChecked(False)
+
+    def _log_network_print(self, filename: str, message: str) -> None:
+        self.console_dock.append_message(f"[{filename}] {message}")
+
+    def _log_network_error(self, filename: str, message: str) -> None:
+        """Ошибка одного файла сети не должна глушить остальные — сеть
+        останавливается только если упал ИМЕННО текущий открытый файл
+        (тот, что показывают доки)."""
+        self.console_dock.append_error(f"[Ошибка] [{filename}] {message}")
+        if filename == self.current_file_name:
+            self.run_button.setChecked(False)
 
     # ---- проект ----
     def _load_initial_project(self) -> None:
@@ -269,22 +315,42 @@ class MainWindow(QMainWindow):
             return
         self._create_unsaved_project()
 
+    def _set_editor_text(self, text: str) -> None:
+        """`setPlainText`, помеченный так, чтобы `_on_editor_text_changed` не
+        принял загрузку файла за правку пользователя и не пометил его "не сохранён"."""
+        self._loading_file = True
+        self.editor_dock.editor.setPlainText(text)
+        self._loading_file = False
+
     def _create_unsaved_project(self) -> None:
         project = Project.new_unsaved()
         self.project = project
         self.current_file_name = "main.lua"
-        self.editor_dock.editor.setPlainText(project.read_file("main.lua"))
+        self._set_editor_text(project.read_file("main.lua"))
         self.project_tree_dock.show_project(project)
         self._update_window_title()
+        self._refresh_routing_ui()
 
     def _new_project(self) -> None:
-        path_str, _ = QFileDialog.getSaveFileName(self, "Новый проект", "", PROJECT_FILE_FILTER)
-        if not path_str:
+        """Проект — папка на диске: спрашиваем название, потом папку, куда
+        её положить, и создаём/сохраняем сразу же (второй раз называть не
+        придётся — дальше проект просто открывается по пути)."""
+        name, ok = QInputDialog.getText(self, "Новый проект", "Название проекта:")
+        if not ok or not name.strip():
+            return
+        name = name.strip()
+
+        parent_str = QFileDialog.getExistingDirectory(self, "Новый проект — выберите папку")
+        if not parent_str:
             return
 
-        path = Path(path_str)
+        path = Path(parent_str) / name
+        if path.exists():
+            QMessageBox.warning(self, "Новый проект", f"Папка «{path}» уже существует.")
+            return
+
         try:
-            project = Project.create(path, path.stem)
+            project = Project.create(path, name)
         except OSError as error:
             QMessageBox.warning(self, "Новый проект", f"Не удалось создать проект: {error}")
             return
@@ -292,12 +358,13 @@ class MainWindow(QMainWindow):
         self.project = project
         recent_projects.add_recent_project(project.path)
         self.current_file_name = "main.lua"
-        self.editor_dock.editor.setPlainText(project.read_file("main.lua"))
+        self._set_editor_text(project.read_file("main.lua"))
         self.project_tree_dock.show_project(project)
         self._update_window_title()
+        self._refresh_routing_ui()
 
     def _open_project(self) -> None:
-        path_str, _ = QFileDialog.getOpenFileName(self, "Открыть проект", "", PROJECT_FILE_FILTER)
+        path_str = QFileDialog.getExistingDirectory(self, "Открыть проект")
         if not path_str:
             return
         self._open_project_path(Path(path_str))
@@ -319,8 +386,9 @@ class MainWindow(QMainWindow):
             self._open_file(files[0])
         else:
             self.current_file_name = None
-            self.editor_dock.editor.setPlainText("")
+            self._set_editor_text("")
             self._update_window_title()
+            self._refresh_routing_ui()
         return True
 
     def _refresh_recent_menu(self) -> None:
@@ -331,18 +399,26 @@ class MainWindow(QMainWindow):
             empty_action.setEnabled(False)
             return
         for path in recents:
-            action = self.recent_menu.addAction(path.stem)
+            action = self.recent_menu.addAction(path.name)
             action.triggered.connect(lambda _checked=False, p=path: self._open_project_path(p))
 
     def _ensure_project_path(self) -> bool:
-        """Если у проекта ещё нет пути на диске (новый несохранённый проект),
-        запрашивает его — как "Сохранить как" для всего проекта целиком."""
+        """Если у проекта ещё нет папки на диске (новый несохранённый проект),
+        запрашивает название и папку — как при "Новый проект", но для уже
+        существующего в памяти проекта (например, дефолтного при первом запуске)."""
         if self.project.path is not None:
             return True
-        path_str, _ = QFileDialog.getSaveFileName(self, "Сохранить проект", self.project.name, PROJECT_FILE_FILTER)
-        if not path_str:
+
+        name, ok = QInputDialog.getText(self, "Сохранить проект", "Название проекта:", text=self.project.name)
+        if not ok or not name.strip():
             return False
-        self.project.path = ensure_extension(Path(path_str))
+
+        parent_str = QFileDialog.getExistingDirectory(self, "Сохранить проект — выберите папку")
+        if not parent_str:
+            return False
+
+        self.project.name = name.strip()
+        self.project.path = Path(parent_str) / self.project.name
         return True
 
     def _open_file(self, filename: str) -> None:
@@ -354,23 +430,56 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "Открыть файл", str(error))
             return
 
-        self.current_file_name = filename
-        self.editor_dock.editor.setPlainText(content)
-        self._update_window_title()
+        # Буфер редактора синхронизируется в память ПЕРЕД переключением —
+        # иначе несохранённые правки в прежнем файле молча терялись бы.
+        if self.current_file_name is not None and self.current_file_name != filename:
+            self.project.save_file(self.current_file_name, self.editor_dock.editor.toPlainText())
 
-    def _save_file(self) -> None:
+        self.current_file_name = filename
+        self._set_editor_text(content)
+        self._update_window_title()
+        self._refresh_routing_ui()
+        self._refresh_channel_values_ui()
+
+    def _on_editor_text_changed(self) -> None:
+        """Помечает текущий файл "не сохранён" (точка в дереве проекта) при
+        первой же правке после загрузки."""
+        if self._loading_file or self.project is None or self.current_file_name is None:
+            return
+        if self.current_file_name not in self.project.dirty:
+            self.project.dirty.add(self.current_file_name)
+            self.project_tree_dock.refresh(self.project)
+
+    def _save_current_file(self) -> None:
+        """Сохраняет на диск только текущий файл (Ctrl+S)."""
         if self.project is None or self.current_file_name is None:
-            self._save_file_as()
             return
 
         self.project.save_file(self.current_file_name, self.editor_dock.editor.toPlainText())
         if not self._ensure_project_path():
             return
-        self.project.save()
+        self.project.write_file(self.current_file_name)
         recent_projects.add_recent_project(self.project.path)
         self.project_tree_dock.refresh(self.project)
         self._update_window_title()
         self._log_console(f"Файл «{self.current_file_name}» сохранён.")
+
+    def _save_project(self) -> None:
+        """Сохраняет весь проект: все файлы на диск + метаданные (project.json),
+        т.е. настройки трансляции/приёма каналов (Ctrl+Shift+S)."""
+        if self.project is None:
+            return
+
+        if self.current_file_name is not None:
+            self.project.save_file(self.current_file_name, self.editor_dock.editor.toPlainText())
+        if not self._ensure_project_path():
+            return
+        self.project.write_all_files()
+        self.project.save()
+        recent_projects.add_recent_project(self.project.path)
+        self.project_tree_dock.refresh(self.project)
+        self._update_window_title()
+        self._log_console("Проект сохранён.")
 
     def _save_file_as(self) -> None:
         if self.project is None:
@@ -386,10 +495,11 @@ class MainWindow(QMainWindow):
         self.current_file_name = self.project.save_file(name.strip(), self.editor_dock.editor.toPlainText())
         if not self._ensure_project_path():
             return
-        self.project.save()
+        self.project.write_file(self.current_file_name)
         recent_projects.add_recent_project(self.project.path)
         self.project_tree_dock.refresh(self.project)
         self._update_window_title()
+        self._refresh_routing_ui()
 
     def _add_file_to_project(self) -> None:
         if self.project is None:
@@ -407,7 +517,7 @@ class MainWindow(QMainWindow):
             return
 
         if self.project.path is not None:
-            self.project.save()
+            self.project.write_file(filename)
         self.project_tree_dock.refresh(self.project)
         self._open_file(filename)
 
@@ -426,12 +536,13 @@ class MainWindow(QMainWindow):
             return
 
         if self.project.path is not None:
-            self.project.save()
+            self.project.save()  # метаданные могли измениться — вычищены ссылки на удалённый файл
         self.project_tree_dock.refresh(self.project)
         if self.current_file_name == filename:
             self.current_file_name = None
-            self.editor_dock.editor.setPlainText("")
+            self._set_editor_text("")
             self._update_window_title()
+        self._refresh_routing_ui()
 
     def _update_window_title(self) -> None:
         if self.project is None:
@@ -440,6 +551,111 @@ class MainWindow(QMainWindow):
         project_label = self.project.name if self.project.path is not None else f"{self.project.name} (не сохранён)"
         file_part = f" — {self.current_file_name}" if self.current_file_name else ""
         self.setWindowTitle(f"StormworksIDE — {project_label}{file_part}")
+
+    # ---- трансляция/приём каналов между файлами проекта ----
+    def _refresh_channel_routing_config_ui(self) -> None:
+        """Дропдауны + вкл/выкл кнопок выбора каналов в OutputDock/InputDock —
+        под текущий открытый файл. Вызывается при каждой смене текущего файла
+        и при каждом изменении состава файлов проекта, независимо от того,
+        запущена ли симуляция."""
+        if self.project is None or self.current_file_name is None:
+            self.output_dock.set_available_files([])
+            self.output_dock.set_broadcast_state("none", [], [])
+            self.input_dock.set_available_files([])
+            self.input_dock.set_receive_state([])
+            return
+
+        other_files = [name for name in self.project.list_file_names() if name != self.current_file_name]
+
+        self.output_dock.set_available_files(other_files)
+        broadcast_cfg = self.project.broadcast.get(self.current_file_name, BroadcastConfig())
+        self.output_dock.set_broadcast_state(broadcast_cfg.targets, broadcast_cfg.numbers, broadcast_cfg.bools)
+
+        self.input_dock.set_available_files(other_files)
+        receive_cfg = self.project.receive.get(self.current_file_name, ReceiveConfig())
+        self.input_dock.set_receive_state(receive_cfg.sources)
+
+    def _refresh_connections_graph(self) -> None:
+        """Граф связей файлов проекта — узлы и стрелки только по реально
+        работающим связям (см. `compute_active_connections`)."""
+        if self.project is None:
+            self.connections_dock.set_graph([], [])
+            return
+        self.connections_dock.set_graph(self.project.list_file_names(), compute_active_connections(self.project))
+
+    def _refresh_routing_ui(self) -> None:
+        """Дропдауны/кнопки в OutputDock/InputDock + граф связей — везде, где
+        меняется конфигурация трансляции/приёма или состав файлов проекта."""
+        self._refresh_channel_routing_config_ui()
+        self._refresh_connections_graph()
+
+    def _refresh_channel_values_ui(self) -> None:
+        """Значения каналов в доках (числа/булевы, экран монитора) — только
+        когда сеть уже запущена, чтобы переключение текущего файла сразу
+        показывало его состояние, а не ждало следующего тика."""
+        network = self._network
+        if network is None or self.current_file_name is None:
+            return
+        simulator = network.simulators.get(self.current_file_name)
+        if simulator is None:
+            return
+        self.input_dock.load_from_bank(simulator.input_bank)
+        self.output_dock.update_from_bank(simulator.output_bank)
+        self.monitor_dock.screen_widget.update_screen(
+            simulator.screen.commands, simulator.screen.width, simulator.screen.height
+        )
+
+    def _on_output_broadcast_targets_changed(self, targets: object) -> None:
+        if self.project is None or self.current_file_name is None:
+            return
+        self.project.get_broadcast(self.current_file_name).targets = targets
+        self._refresh_routing_ui()
+
+    def _open_output_digital_dialog(self) -> None:
+        if self.project is None or self.current_file_name is None:
+            return
+        cfg = self.project.get_broadcast(self.current_file_name)
+        dialog = ChannelPickerDialog(self, "Цифровые выходы — транслируемые числовые каналы", selected=cfg.numbers)
+        if dialog.exec():
+            cfg.numbers = dialog.selected_channels()
+            self._refresh_routing_ui()
+
+    def _open_output_logic_dialog(self) -> None:
+        if self.project is None or self.current_file_name is None:
+            return
+        cfg = self.project.get_broadcast(self.current_file_name)
+        dialog = ChannelPickerDialog(self, "Логические выходы — транслируемые булевы каналы", selected=cfg.bools)
+        if dialog.exec():
+            cfg.bools = dialog.selected_channels()
+            self._refresh_routing_ui()
+
+    def _on_input_receive_sources_changed(self, sources: object) -> None:
+        if self.project is None or self.current_file_name is None:
+            return
+        self.project.get_receive(self.current_file_name).sources = list(sources) if isinstance(sources, list) else []
+        self._refresh_routing_ui()
+
+    def _open_input_digital_dialog(self) -> None:
+        if self.project is None or self.current_file_name is None:
+            return
+        cfg = self.project.get_receive(self.current_file_name)
+        dialog = ReceiveChannelPickerDialog(
+            self, "Цифровые входы — принимаемые числовые каналы", sources=cfg.sources, channels_by_source=cfg.numbers
+        )
+        if dialog.exec():
+            cfg.numbers = dialog.channels_by_source()
+            self._refresh_routing_ui()
+
+    def _open_input_logic_dialog(self) -> None:
+        if self.project is None or self.current_file_name is None:
+            return
+        cfg = self.project.get_receive(self.current_file_name)
+        dialog = ReceiveChannelPickerDialog(
+            self, "Логические входы — принимаемые булевы каналы", sources=cfg.sources, channels_by_source=cfg.bools
+        )
+        if dialog.exec():
+            cfg.bools = dialog.channels_by_source()
+            self._refresh_routing_ui()
 
     def _setup_docks(self) -> None:
         project_tree_dock = ProjectTreeDock(self)
@@ -453,6 +669,7 @@ class MainWindow(QMainWindow):
         editor_dock = EditorDock(self)
         self.editor_dock = editor_dock
         editor_dock.highlighter.import_state(active_theme.get("highlighter", {}))
+        editor_dock.editor.textChanged.connect(self._on_editor_text_changed)
 
         console_dock = LogDock(self)
         self.console_dock = console_dock
@@ -460,10 +677,21 @@ class MainWindow(QMainWindow):
         console_dock.set_pause_color(QColor(active_theme.get("console_pause_text", "#FF671D")))
         output_dock = OutputDock(self)
         self.output_dock = output_dock
+        output_dock.broadcastTargetsChanged.connect(self._on_output_broadcast_targets_changed)
+        output_dock.digitalChannelsButtonClicked.connect(self._open_output_digital_dialog)
+        output_dock.logicChannelsButtonClicked.connect(self._open_output_logic_dialog)
+
         input_dock = InputDock(self)
         self.input_dock = input_dock
+        input_dock.receiveSourcesChanged.connect(self._on_input_receive_sources_changed)
+        input_dock.digitalChannelsButtonClicked.connect(self._open_input_digital_dialog)
+        input_dock.logicChannelsButtonClicked.connect(self._open_input_logic_dialog)
+
         monitor_dock = MonitorDock(self)
         self.monitor_dock = monitor_dock
+
+        connections_dock = ConnectionsDock(self)
+        self.connections_dock = connections_dock
 
         self._arrange_docks_standard()
 
@@ -473,6 +701,7 @@ class MainWindow(QMainWindow):
         self._register_dock(output_dock)
         self._register_dock(input_dock)
         self._register_dock(monitor_dock)
+        self._register_dock(connections_dock)
 
     def _arrange_docks_standard(self) -> None:
         """Расставляет доки по стандартной раскладке: дерево проекта | редактор+консоль
@@ -485,8 +714,9 @@ class MainWindow(QMainWindow):
         output_dock = self.output_dock
         input_dock = self.input_dock
         monitor_dock = self.monitor_dock
+        connections_dock = self.connections_dock
 
-        docks = (project_tree_dock, editor_dock, console_dock, output_dock, input_dock, monitor_dock)
+        docks = (project_tree_dock, editor_dock, console_dock, output_dock, input_dock, monitor_dock, connections_dock)
 
         # Снимаем флаг плавающего окна, пока док ещё привязан к прежнему месту —
         # setFloating(False) на уже отсоединённом доке (после removeDockWidget)
@@ -522,7 +752,9 @@ class MainWindow(QMainWindow):
         # к той же группе вкладок вместо отдельной области.
         self.splitDockWidget(output_dock, monitor_dock, Qt.Orientation.Vertical)
         self.tabifyDockWidget(output_dock, input_dock)
+        self.tabifyDockWidget(monitor_dock, connections_dock)
         output_dock.raise_()
+        monitor_dock.raise_()
 
         self.resizeDocks([project_tree_dock, editor_dock, output_dock], [1, 3, 3], Qt.Orientation.Horizontal)
         self.resizeDocks([editor_dock, console_dock], [1, 1], Qt.Orientation.Vertical)
