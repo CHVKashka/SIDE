@@ -36,14 +36,35 @@ class HighlightGroupDefault:
 # Стартовый набор групп — не привилегированный список, просто дефолтные
 # значения. Пользователь может переименовать, изменить или удалить любую
 # из них наравне со своими собственными группами.
-# Цвета соответствуют классической теме PyCharm Darcula.
+# Перенесено из пользовательской темы "PyCharm Darcula" (доработанной
+# вручную поверх исходной палитры): базовые группы + группы под Stormworks
+# API (точки входа, ключевые функции, ввод/вывод, debug-функции).
 DEFAULT_GROUPS: tuple[HighlightGroupDefault, ...] = (
-    HighlightGroupDefault("keyword", "Ключевые слова", "#CC7832", words=LUA_KEYWORDS, word_boundary=True),
-    HighlightGroupDefault("operators", "Операторы", "#A9B7C6", words=LUA_OPERATORS, word_boundary=False),
-    HighlightGroupDefault("number", "Числа", "#6897BB", pattern=r"\b[0-9]+\.?[0-9]*\b"),
-    HighlightGroupDefault("string", "Строки", "#6A8759", pattern=r"\".*?\"|'.*?'"),
-    HighlightGroupDefault("call", "Вызовы функций", "#FFC66D", pattern=r"\b[A-Za-z_][A-Za-z0-9_]*(?=\s*\()"),
+    HighlightGroupDefault("keyword", "Ключевые слова", "#c32669", words=LUA_KEYWORDS, word_boundary=True),
+    HighlightGroupDefault("operators", "Операторы", "#a9b7c6", words=LUA_OPERATORS, word_boundary=False),
+    HighlightGroupDefault("number", "Числа", "#6897bb", pattern=r"\b[0-9]+\.?[0-9]*\b"),
+    HighlightGroupDefault("string", "Строки", "#6a8759", pattern=r"\".*?\"|'.*?'"),
+    HighlightGroupDefault("call", "Вызовы функций", "#ffc66d", pattern=r"\b[A-Za-z_][A-Za-z0-9_]*(?=\s*\()"),
     HighlightGroupDefault("parameters", "Параметры функций", "#9876AA", parameters=True),
+    HighlightGroupDefault(
+        "дебаг_функции", "Дебаг функции", "#ff5500", words=("print",), word_boundary=True,
+    ),
+    HighlightGroupDefault(
+        "точки_входа", "Точки входа", "#1b6acc",
+        words=("onTick", "onDraw", "httpReply"), word_boundary=True,
+    ),
+    HighlightGroupDefault(
+        "ключевые_функции", "Ключевые функции", "#01625f",
+        words=("input", "output", "screen"), word_boundary=True,
+    ),
+    HighlightGroupDefault(
+        "ввод_вывод_number", "Ввод/вывод number", "#30672d",
+        words=("getNumber", "setNumber"), word_boundary=True,
+    ),
+    HighlightGroupDefault(
+        "ввод_вывод_bool", "Ввод/вывод bool", "#b53b55",
+        words=("getBool", "setBool"), word_boundary=True,
+    ),
     HighlightGroupDefault("comment", "Комментарии", "#808080", italic=True, pattern=r"--.*"),
 )
 

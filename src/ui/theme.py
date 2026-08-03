@@ -1,5 +1,14 @@
 from string import Template
 
+from src.ui.fonts import DEFAULT_CODE_FONT_FAMILY, DEFAULT_UI_FONT_FAMILY
+
+# Отдельно от THEME_FIELDS — это не цвета, а названия шрифтов, редактируются
+# выпадающим списком, а не цветовым пикером (см. ThemeSettingsDialog).
+FONT_FIELDS: list[tuple[str, str]] = [
+    ("ui_font_family", "Шрифт интерфейса"),
+    ("code_font_family", "Шрифт кода"),
+]
+
 # (ключ, подпись) — None в качестве ключа помечает заголовок раздела для UI.
 THEME_FIELDS: list[tuple[str | None, str]] = [
     (None, "Общие"),
@@ -40,6 +49,8 @@ THEME_FIELDS: list[tuple[str | None, str]] = [
     (None, "Консоль"),
     ("console_bg", "Фон"),
     ("console_text", "Текст"),
+    ("console_error_text", "Текст ошибок"),
+    ("console_pause_text", "Текст паузы"),
     ("console_border", "Граница"),
 
     (None, "Вывод"),
@@ -79,12 +90,14 @@ DEFAULT_THEME: dict[str, str] = {
     "run_checked_bg": "#C75450",
     "run_checked_border": "#9E4640",
     "run_checked_hover_bg": "#D66661",
-    "pause_checked_bg": "#C49A3C",
-    "pause_checked_border": "#9C7A2E",
+    "pause_checked_bg": "#FF9800",
+    "pause_checked_border": "#C77700",
     "editor_bg": "#2B2B2B",
     "editor_text": "#A9B7C6",
-    "console_bg": "#2B2B2B",
-    "console_text": "#6A8759",
+    "console_bg": "#1A1A1A",
+    "console_text": "#FFFFFF",
+    "console_error_text": "#FF5555",
+    "console_pause_text": "#FF671D",
     "console_border": "#323232",
     "output_bg": "#2B2B2B",
     "output_text": "#6897BB",
@@ -93,6 +106,8 @@ DEFAULT_THEME: dict[str, str] = {
     "input_text": "#A9B7C6",
     "gutter_bg": "#313335",
     "gutter_text": "#606366",
+    "ui_font_family": DEFAULT_UI_FONT_FAMILY,
+    "code_font_family": DEFAULT_CODE_FONT_FAMILY,
 }
 
 # Qt style sheet использует фигурные скобки, поэтому шаблон подставляется
@@ -105,7 +120,7 @@ QMainWindow {
 QWidget {
     background: $widget_bg;
     color: $text_muted;
-    font-family: "Segoe UI", sans-serif;
+    font-family: "$ui_font_family", "Segoe UI", sans-serif;
     font-size: 10pt;
 }
 
@@ -287,7 +302,7 @@ QHeaderView::section {
 #EditorDock_editor {
     background: $editor_bg;
     color: $editor_text;
-    font-family: Consolas, "Courier New", monospace;
+    font-family: "$code_font_family", Consolas, "Courier New", monospace;
     font-size: 11pt;
     border: 1px solid $border;
 }
@@ -317,21 +332,21 @@ LineNumberArea {
 #LogDock_console {
     background: $console_bg;
     color: $console_text;
-    font-family: Consolas, "Courier New", monospace;
+    font-family: "$code_font_family", Consolas, "Courier New", monospace;
     border: 1px solid $console_border;
 }
 
 #OutputDock_output {
     background: $output_bg;
     color: $output_text;
-    font-family: Consolas, "Courier New", monospace;
+    font-family: "$code_font_family", Consolas, "Courier New", monospace;
     border: 1px solid $output_border;
 }
 
 #InputDock_input {
     background: $input_bg;
     color: $input_text;
-    font-family: Consolas, "Courier New", monospace;
+    font-family: "$code_font_family", Consolas, "Courier New", monospace;
     border: 1px solid $border;
 }
 

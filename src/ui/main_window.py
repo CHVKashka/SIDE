@@ -1,6 +1,7 @@
 from pathlib import Path
 
 from PyQt6.QtCore import Qt, QTimer
+from PyQt6.QtGui import QColor, QIcon
 from PyQt6.QtWidgets import (
     QApplication,
     QFileDialog,
@@ -30,7 +31,20 @@ from src.ui.theme_settings_dialog import ThemeSettingsDialog
 
 PROJECT_FILE_FILTER = f"Проекты StormworksIDE (*{PROJECT_EXTENSION})"
 
+APP_ICON = Path(__file__).resolve().parent.parent.parent / "Stormworks_IDE.ico"
+
+ICONS_DIR = Path(__file__).resolve().parent.parent / "icons"
+ICON_MENU = ICONS_DIR / "menu_24dp_E3E3E3_FILL0_wght400_GRAD0_opsz24.svg"
+ICON_PLAY = ICONS_DIR / "play_arrow_24dp_E3E3E3_FILL0_wght400_GRAD0_opsz24.svg"
+ICON_STOP = ICONS_DIR / "stop_24dp_E3E3E3_FILL0_wght400_GRAD0_opsz24.svg"
+ICON_PAUSE = ICONS_DIR / "pause_24dp_E3E3E3_FILL0_wght400_GRAD0_opsz24.svg"
+ICON_RESUME = ICONS_DIR / "resume_24dp_E3E3E3_FILL0_wght400_GRAD0_opsz24.svg"
+
 SIMULATION_TICK_MS = 16
+
+
+def _icon(path: Path) -> QIcon:
+    return QIcon(str(path))
 
 
 class MainWindow(QMainWindow):
@@ -38,6 +52,7 @@ class MainWindow(QMainWindow):
         super().__init__()
 
         self.setWindowTitle("StormworksIDE")
+        self.setWindowIcon(_icon(APP_ICON))
         self.resize(1200, 800)
 
         self.project: Project | None = None
@@ -116,7 +131,9 @@ class MainWindow(QMainWindow):
         exit_action.triggered.connect(self.close)
 
         file_button = QToolButton(self.toolbar)
-        file_button.setText("Файл")
+        file_button.setIcon(_icon(ICON_MENU))
+        file_button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly)
+        file_button.setToolTip("Файл")
         file_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         file_button.setMenu(file_menu)
         self.toolbar.addWidget(file_button)
@@ -132,6 +149,11 @@ class MainWindow(QMainWindow):
 
         self.view_menu.addSeparator()
 
+        reset_layout_action = self.view_menu.addAction("Восстановить стандартное расположение")
+        reset_layout_action.triggered.connect(self._arrange_docks_standard)
+
+        self.view_menu.addSeparator()
+
         view_button = QToolButton(self.toolbar)
         view_button.setText("Вид")
         view_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
@@ -143,20 +165,24 @@ class MainWindow(QMainWindow):
         dialog.exec()
 
     def _open_theme_settings(self) -> None:
-        dialog = ThemeSettingsDialog(QApplication.instance(), self.editor_dock.highlighter, self)
+        dialog = ThemeSettingsDialog(QApplication.instance(), self.editor_dock.highlighter, self.console_dock, self)
         dialog.exec()
 
     def _setup_run_controls(self) -> None:
         self.run_button = QToolButton(self.toolbar)
         self.run_button.setObjectName("runButton")
-        self.run_button.setText("Запуск")
+        self.run_button.setIcon(_icon(ICON_PLAY))
+        self.run_button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly)
+        self.run_button.setToolTip("Запуск")
         self.run_button.setCheckable(True)
         self.run_button.toggled.connect(self._on_run_toggled)
         self.toolbar.addWidget(self.run_button)
 
         self.pause_button = QToolButton(self.toolbar)
         self.pause_button.setObjectName("pauseButton")
-        self.pause_button.setText("Пауза")
+        self.pause_button.setIcon(_icon(ICON_PAUSE))
+        self.pause_button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly)
+        self.pause_button.setToolTip("Пауза")
         self.pause_button.setCheckable(True)
         self.pause_button.setEnabled(False)
         self.pause_button.toggled.connect(self._on_pause_toggled)
@@ -168,18 +194,24 @@ class MainWindow(QMainWindow):
         self._sim_timer.timeout.connect(self._simulation_tick)
 
     def _on_run_toggled(self, checked: bool) -> None:
+        self.run_button.setIcon(_icon(ICON_STOP if checked else ICON_PLAY))
+        self.run_button.setToolTip("Остановить" if checked else "Запуск")
         if checked:
             self._start_simulation()
         else:
             self._stop_simulation()
 
     def _on_pause_toggled(self, checked: bool) -> None:
+        self.pause_button.setIcon(_icon(ICON_RESUME if checked else ICON_PAUSE))
+        self.pause_button.setToolTip("Продолжить" if checked else "Пауза")
         if self._simulator is None:
             return
         if checked:
             self._sim_timer.stop()
+            self.console_dock.append_pause("Симуляция приостановлена.")
         else:
             self._sim_timer.start()
+            self.console_dock.append_pause("Симуляция продолжена.")
 
     def _start_simulation(self) -> None:
         source = self.editor_dock.editor.toPlainText()
@@ -226,7 +258,7 @@ class MainWindow(QMainWindow):
         self.console_dock.append_message(message)
 
     def _log_console_error(self, message: str) -> None:
-        self.console_dock.append_message(f"[Ошибка] {message}")
+        self.console_dock.append_error(f"[Ошибка] {message}")
         self.run_button.setChecked(False)
 
     # ---- проект ----
@@ -416,18 +448,61 @@ class MainWindow(QMainWindow):
         project_tree_dock.fileAddRequested.connect(self._add_file_to_project)
         project_tree_dock.fileRemoveRequested.connect(self._remove_file_from_project)
 
+        active_theme = load_active_theme()
+
         editor_dock = EditorDock(self)
         self.editor_dock = editor_dock
-        editor_dock.highlighter.import_state(load_active_theme().get("highlighter", {}))
+        editor_dock.highlighter.import_state(active_theme.get("highlighter", {}))
 
         console_dock = LogDock(self)
         self.console_dock = console_dock
+        console_dock.set_error_color(QColor(active_theme.get("console_error_text", "#FF5555")))
+        console_dock.set_pause_color(QColor(active_theme.get("console_pause_text", "#FF671D")))
         output_dock = OutputDock(self)
         self.output_dock = output_dock
         input_dock = InputDock(self)
         self.input_dock = input_dock
         monitor_dock = MonitorDock(self)
         self.monitor_dock = monitor_dock
+
+        self._arrange_docks_standard()
+
+        self._register_dock(project_tree_dock)
+        self._register_dock(editor_dock)
+        self._register_dock(console_dock)
+        self._register_dock(output_dock)
+        self._register_dock(input_dock)
+        self._register_dock(monitor_dock)
+
+    def _arrange_docks_standard(self) -> None:
+        """Расставляет доки по стандартной раскладке: дерево проекта | редактор+консоль
+        | вывод-ввод(вкладки)+монитор. Вызывается при первом запуске и по кнопке
+        "Вид → Восстановить стандартное расположение" — восстанавливает доки после
+        перетаскивания, откола во всплывающее окно или скрытия."""
+        project_tree_dock = self.project_tree_dock
+        editor_dock = self.editor_dock
+        console_dock = self.console_dock
+        output_dock = self.output_dock
+        input_dock = self.input_dock
+        monitor_dock = self.monitor_dock
+
+        docks = (project_tree_dock, editor_dock, console_dock, output_dock, input_dock, monitor_dock)
+
+        # Снимаем флаг плавающего окна, пока док ещё привязан к прежнему месту —
+        # setFloating(False) на уже отсоединённом доке (после removeDockWidget)
+        # не всегда возвращает его в основную раскладку.
+        for dock in docks:
+            dock.setFloating(False)
+
+        # Полностью выводим доки из текущего дерева сплиттеров: если этого не
+        # сделать, resizeDocks ниже учитывает прежние (перетащенные пользователем)
+        # пропорции и раскладка получается перекошенной, хотя формально доки
+        # стоят в нужных областях.
+        for dock in docks:
+            self.removeDockWidget(dock)
+
+        for dock in docks:
+            dock.setVisible(True)
 
         # Сначала фиксируем общий горизонтальный ряд из трёх колонок —
         # дерево проекта | редактор | вывод, — пока каждая колонка ещё
@@ -452,13 +527,6 @@ class MainWindow(QMainWindow):
         self.resizeDocks([project_tree_dock, editor_dock, output_dock], [1, 3, 3], Qt.Orientation.Horizontal)
         self.resizeDocks([editor_dock, console_dock], [1, 1], Qt.Orientation.Vertical)
         self.resizeDocks([output_dock, monitor_dock], [1, 1], Qt.Orientation.Vertical)
-
-        self._register_dock(project_tree_dock)
-        self._register_dock(editor_dock)
-        self._register_dock(console_dock)
-        self._register_dock(output_dock)
-        self._register_dock(input_dock)
-        self._register_dock(monitor_dock)
 
     def _register_dock(self, dock) -> None:
         """Добавляет док в список и кнопку переключения его видимости в меню "Вид"."""

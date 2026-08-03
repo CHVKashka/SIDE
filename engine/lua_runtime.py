@@ -58,9 +58,45 @@ class LuaRuntime:
             raise LuaError(str(error)) from error
 
 
-def _lua_tostring(value: object) -> str:
+def _lua_tostring(value: object, _seen: frozenset = frozenset()) -> str:
     if value is None:
         return "nil"
     if isinstance(value, bool):
         return "true" if value else "false"
+    if _looks_like_lua_table(value):
+        return _format_lua_table(value, _seen)
     return str(value)
+
+
+def _looks_like_lua_table(value: object) -> bool:
+    """lupa оборачивает Lua-таблицы в объект с items()/keys()/values() —
+    класс приватный и версия-зависимый (lupa.lua55._LuaTable и т.п.),
+    поэтому определяем по интерфейсу, а не isinstance."""
+    return (
+        hasattr(value, "items")
+        and hasattr(value, "keys")
+        and not isinstance(value, (str, bytes, dict))
+    )
+
+
+def _format_lua_table(table, seen: frozenset) -> str:
+    """Читаемое представление Lua-таблицы для print(): массивы как `{1, 2, 3}`,
+    остальные — как `{key=value, ...}`. Защита от циклических ссылок и
+    слишком глубокой вложенности."""
+    table_id = id(table)
+    if table_id in seen or len(seen) > 8:
+        return "{...}"
+    seen = seen | {table_id}
+
+    items = list(table.items())
+    array_length = len(table)
+    is_array = array_length == len(items) and all(
+        isinstance(key, int) and 1 <= key <= array_length for key, _ in items
+    )
+
+    if is_array:
+        values = [table[index] for index in range(1, array_length + 1)]
+        return "{" + ", ".join(_lua_tostring(value, seen) for value in values) + "}"
+
+    parts = [f"{key}={_lua_tostring(value, seen)}" for key, value in items]
+    return "{" + ", ".join(parts) + "}"

@@ -16,32 +16,52 @@ from PyQt6.QtWidgets import (
 )
 
 from src.ui import theme_manager
+from src.ui.fonts import load_bundled_fonts
 from src.ui.lua_syntax_highlighter import LuaSyntaxHighlighter
-from src.ui.theme import DEFAULT_THEME, THEME_FIELDS, render_qss
+from src.ui.theme import DEFAULT_THEME, FONT_FIELDS, THEME_FIELDS, render_qss
+
+FALLBACK_FONT_CHOICES = ("Segoe UI", "Arial", "Consolas", "Courier New", "monospace", "sans-serif")
 
 
 class ThemeSettingsDialog(QDialog):
     """Настройка внешнего вида всей программы: цвет каждого элемента темы,
-    сохранение/загрузка/удаление именованных тем. Изменения применяются
-    сразу же (превью), независимо от того, сохранены они или нет.
+    шрифт интерфейса и шрифт кода, сохранение/загрузка/удаление именованных
+    тем. Изменения применяются сразу же (превью), независимо от того,
+    сохранены они или нет.
 
     Настройки подсветки синтаксиса (см. `highlighter`) — часть той же темы:
     сохраняются/загружаются/сбрасываются вместе с цветами интерфейса.
     """
 
-    def __init__(self, app: QApplication, highlighter: LuaSyntaxHighlighter, parent=None):
+    def __init__(self, app: QApplication, highlighter: LuaSyntaxHighlighter, console_dock=None, parent=None):
         super().__init__(parent)
         self.setWindowTitle("Внешний вид программы")
         self.resize(480, 600)
         self._app = app
         self._highlighter = highlighter
+        self._console_dock = console_dock
         self._theme: dict[str, str] = dict(theme_manager.load_active_theme())
         self._buttons: dict[str, QPushButton] = {}
+        self._font_combos: dict[str, QComboBox] = {}
 
         scroll = QScrollArea(self)
         scroll.setWidgetResizable(True)
         fields_widget = QWidget(scroll)
         fields_layout = QVBoxLayout(fields_widget)
+
+        font_choices = sorted(set(load_bundled_fonts()) | set(FALLBACK_FONT_CHOICES))
+        fields_layout.addWidget(QLabel("<b>Шрифты</b>", fields_widget))
+        for key, label in FONT_FIELDS:
+            row = QHBoxLayout()
+            row.addWidget(QLabel(label, fields_widget))
+            combo = QComboBox(fields_widget)
+            combo.setEditable(True)
+            combo.addItems(font_choices)
+            combo.setCurrentText(self._theme.get(key, DEFAULT_THEME[key]))
+            combo.currentTextChanged.connect(lambda text, k=key: self._on_font_changed(k, text))
+            self._font_combos[key] = combo
+            row.addWidget(combo, stretch=1)
+            fields_layout.addLayout(row)
 
         for key, label in THEME_FIELDS:
             if key is None:
@@ -111,8 +131,23 @@ class ThemeSettingsDialog(QDialog):
         button.setText(color.name())
         button.setStyleSheet(f"background-color: {color.name()}; color: {text_color};")
 
+    def _on_font_changed(self, key: str, text: str) -> None:
+        self._theme[key] = text.strip() or DEFAULT_THEME[key]
+        self._apply_live()
+
+    def _refresh_font_combo(self, key: str) -> None:
+        combo = self._font_combos[key]
+        combo.blockSignals(True)
+        combo.setCurrentText(self._theme.get(key, DEFAULT_THEME[key]))
+        combo.blockSignals(False)
+
     def _apply_live(self) -> None:
         self._app.setStyleSheet(render_qss(self._theme))
+        if self._console_dock is not None:
+            error_color = self._theme.get("console_error_text", DEFAULT_THEME["console_error_text"])
+            self._console_dock.set_error_color(QColor(error_color))
+            pause_color = self._theme.get("console_pause_text", DEFAULT_THEME["console_pause_text"])
+            self._console_dock.set_pause_color(QColor(pause_color))
 
     def _reload_theme_list(self) -> None:
         self.theme_combo.clear()
@@ -145,6 +180,8 @@ class ThemeSettingsDialog(QDialog):
         self.name_edit.setText(name)
         for key in self._buttons:
             self._refresh_button(key)
+        for key in self._font_combos:
+            self._refresh_font_combo(key)
         self._apply_live()
         self._highlighter.import_state(self._theme.get("highlighter", {}))
 
@@ -166,6 +203,8 @@ class ThemeSettingsDialog(QDialog):
         self._theme = dict(DEFAULT_THEME)
         for key in self._buttons:
             self._refresh_button(key)
+        for key in self._font_combos:
+            self._refresh_font_combo(key)
         self._apply_live()
         theme_manager.set_active_theme_name(None)
         self.name_edit.setText("")

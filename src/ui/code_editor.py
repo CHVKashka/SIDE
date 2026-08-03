@@ -1,8 +1,32 @@
+import re
+
 from PyQt6.QtCore import QRect, QSize, Qt, pyqtProperty
-from PyQt6.QtGui import QColor, QFont, QPainter, QTextCursor, QTextFormat
-from PyQt6.QtWidgets import QPlainTextEdit, QTextEdit, QWidget
+from PyQt6.QtGui import QColor, QFont, QPainter, QStandardItem, QStandardItemModel, QTextCursor, QTextFormat
+from PyQt6.QtWidgets import QCompleter, QPlainTextEdit, QTextEdit, QWidget
+
+from src.ui.lua_completion import (
+    KIND_CLASS,
+    KIND_FUNCTION,
+    KIND_VARIABLE,
+    MEMBER_COMPLETIONS,
+    STATIC_COMPLETIONS,
+    CompletionItem,
+)
+from src.ui.lua_completion_delegate import KIND_ROLE, CompletionItemDelegate, icon_for_kind
 
 CURRENT_LINE_BACKGROUND = QColor("#2A2E38")
+
+IDENTIFIER_PATTERN = re.compile(r"[A-Za-z_]\w*")
+MIN_COMPLETION_PREFIX_LENGTH = 1
+
+# Эвристики для угадывания категории идентификаторов, уже встречающихся в
+# документе (по объявлению, а не по типу времени выполнения — Lua
+# динамический, точнее не определить без полноценного анализа AST).
+LOCAL_DECL_PATTERN = re.compile(r"\blocal\s+(?!function\b)([A-Za-z_]\w*(?:\s*,\s*[A-Za-z_]\w*)*)")
+FUNCTION_DECL_PATTERN = re.compile(r"\bfunction\s+([\w:.]+)\s*\(")
+TABLE_ASSIGN_PATTERN = re.compile(r"\b([A-Za-z_]\w*)\s*=\s*\{")
+ASSIGN_PATTERN = re.compile(r"\b([A-Za-z_]\w*)\s*=(?!=)")
+PARAMETER_LIST_PATTERN = re.compile(r"function\s*[\w:.]*\s*\(([^)]*)\)")
 
 
 class LineNumberArea(QWidget):
@@ -86,6 +110,24 @@ class CodeEditor(QPlainTextEdit):
         self._update_viewport_margins()
         self._highlight_current_line()
 
+        self._completer_model = QStandardItemModel(self)
+        self._completer = QCompleter(self)
+        self._completer.setModel(self._completer_model)
+        self._completer.setWidget(self)
+        self._completer.setCompletionMode(QCompleter.CompletionMode.PopupCompletion)
+        self._completer.setCaseSensitivity(Qt.CaseSensitivity.CaseInsensitive)
+        self._completer.activated.connect(self._insert_completion)
+
+        popup = self._completer.popup()
+        popup.setItemDelegate(CompletionItemDelegate(popup))
+        popup.setIconSize(QSize(16, 16))
+        popup.setStyleSheet(
+            "QListView { background-color: #1B1E28; color: #C9CDD6; border: 1px solid #3A3D52; "
+            "outline: none; padding: 2px; }"
+            "QListView::item { border: none; padding: 0px; }"
+            "QListView::item:selected { background-color: #3A3D52; }"
+        )
+
     # ---- нумерация строк ----
     def line_number_area_width(self) -> int:
         digits = max(1, len(str(max(1, self.blockCount()))))
@@ -151,30 +193,173 @@ class CodeEditor(QPlainTextEdit):
     def keyPressEvent(self, event) -> None:
         ctrl = bool(event.modifiers() & Qt.KeyboardModifier.ControlModifier)
 
-        if ctrl and event.key() in (Qt.Key.Key_Plus, Qt.Key.Key_Equal):
-            self.zoom_in()
-            return
-        if ctrl and event.key() == Qt.Key.Key_Minus:
-            self.zoom_out()
-            return
-        if ctrl and event.key() == Qt.Key.Key_0:
-            self.reset_zoom()
+        # Пока попап автодополнения открыт, полностью берём на себя навигацию
+        # и принятие/закрытие: QCompleter.setWidget() НЕ подключает эти клавиши
+        # автоматически (в отличие от того, что можно ожидать по C++-примеру) —
+        # без явной обработки Enter/Tab/Escape/стрелки просто попадали бы в
+        # обычную логику редактора (перенос строки, отступ, движение курсора).
+        if self._completer.popup().isVisible():
+            key = event.key()
+            if key in (
+                Qt.Key.Key_Up, Qt.Key.Key_Down,
+                Qt.Key.Key_PageUp, Qt.Key.Key_PageDown,
+                Qt.Key.Key_Home, Qt.Key.Key_End,
+            ):
+                self._completer.popup().keyPressEvent(event)
+                return
+            if key in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Tab):
+                index = self._completer.popup().currentIndex()
+                if index.isValid():
+                    self._insert_completion(index.data(Qt.ItemDataRole.EditRole))
+                self._completer.popup().hide()
+                return
+            if key in (Qt.Key.Key_Escape, Qt.Key.Key_Backtab):
+                self._completer.popup().hide()
+                return
+
+        is_completion_shortcut = ctrl and event.key() == Qt.Key.Key_Space
+
+        if not is_completion_shortcut:
+            if ctrl and event.key() in (Qt.Key.Key_Plus, Qt.Key.Key_Equal):
+                self.zoom_in()
+                return
+            if ctrl and event.key() == Qt.Key.Key_Minus:
+                self.zoom_out()
+                return
+            if ctrl and event.key() == Qt.Key.Key_0:
+                self.reset_zoom()
+                return
+
+            if event.key() == Qt.Key.Key_Tab:
+                if self.textCursor().hasSelection():
+                    self._indent_selection(unindent=False)
+                else:
+                    self.insertPlainText(" " * self.TAB_WIDTH_SPACES)
+                return
+            if event.key() == Qt.Key.Key_Backtab:
+                self._indent_selection(unindent=True)
+                return
+            if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+                self._insert_new_line_with_indent()
+                return
+
+            super().keyPressEvent(event)
+
+        self._update_completer(force=is_completion_shortcut)
+
+    # ---- автодополнение ----
+    def _completion_prefix(self) -> str:
+        block_text = self.textCursor().block().text()
+        pos = self.textCursor().positionInBlock()
+        start = pos
+        while start > 0 and (block_text[start - 1].isalnum() or block_text[start - 1] == "_"):
+            start -= 1
+        return block_text[start:pos]
+
+    def _member_context(self, prefix_length: int) -> str | None:
+        """Если перед текущим словом стоит `имя.` — возвращает `имя`, чтобы
+        предложить члены конкретной таблицы (`math.` → функции math)."""
+        block_text = self.textCursor().block().text()
+        dot_pos = self.textCursor().positionInBlock() - prefix_length - 1
+        if dot_pos < 0 or block_text[dot_pos] != ".":
+            return None
+        end = dot_pos
+        start = end
+        while start > 0 and (block_text[start - 1].isalnum() or block_text[start - 1] == "_"):
+            start -= 1
+        return block_text[start:end] or None
+
+    @staticmethod
+    def _classify_document_identifiers(text: str) -> dict[str, str]:
+        """Лучшее приближение категории (переменная/функция/класс) для
+        идентификаторов, уже встречающихся в документе — по тому, как они
+        объявлены (`local x`, `function f()`, `T = {}`), а не по типу
+        значения в рантайме: Lua динамический, точнее без AST не определить."""
+        kinds: dict[str, str] = {}
+
+        def set_kind(name: str, kind: str) -> None:
+            # Более точная категория не должна перезатираться более общей
+            # (например, голое присваивание `Table.x = 1` не должно понизить
+            # уже найденное объявление `function Table.method()`).
+            if name and (name not in kinds or kinds[name] == KIND_VARIABLE):
+                kinds[name] = kind
+
+        for match in TABLE_ASSIGN_PATTERN.finditer(text):
+            set_kind(match.group(1), KIND_CLASS)
+
+        for match in FUNCTION_DECL_PATTERN.finditer(text):
+            parts = re.split(r"[.:]", match.group(1))
+            set_kind(parts[-1], KIND_FUNCTION)
+            if len(parts) > 1:
+                set_kind(parts[0], KIND_CLASS)
+
+        for match in PARAMETER_LIST_PATTERN.finditer(text):
+            for name in IDENTIFIER_PATTERN.findall(match.group(1)):
+                set_kind(name, KIND_VARIABLE)
+
+        for match in LOCAL_DECL_PATTERN.finditer(text):
+            for name in match.group(1).split(","):
+                set_kind(name.strip(), KIND_VARIABLE)
+
+        for match in ASSIGN_PATTERN.finditer(text):
+            set_kind(match.group(1), KIND_VARIABLE)
+
+        for name in IDENTIFIER_PATTERN.findall(text):
+            kinds.setdefault(name, KIND_VARIABLE)
+
+        return kinds
+
+    def _completion_items(self, member_of: str | None) -> list[CompletionItem]:
+        if member_of is not None:
+            return MEMBER_COMPLETIONS.get(member_of, [])
+
+        items = {
+            name: CompletionItem(name, kind)
+            for name, kind in self._classify_document_identifiers(self.toPlainText()).items()
+        }
+        for static_item in STATIC_COMPLETIONS:
+            items[static_item.name] = static_item
+        return list(items.values())
+
+    def _update_completer(self, force: bool) -> None:
+        prefix = self._completion_prefix()
+        member_of = self._member_context(len(prefix))
+        items = sorted(self._completion_items(member_of), key=lambda item: item.name.lower())
+
+        if not force and len(prefix) < MIN_COMPLETION_PREFIX_LENGTH:
+            self._completer.popup().hide()
             return
 
-        if event.key() == Qt.Key.Key_Tab:
-            if self.textCursor().hasSelection():
-                self._indent_selection(unindent=False)
-            else:
-                self.insertPlainText(" " * self.TAB_WIDTH_SPACES)
-            return
-        if event.key() == Qt.Key.Key_Backtab:
-            self._indent_selection(unindent=True)
-            return
-        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
-            self._insert_new_line_with_indent()
+        self._completer_model.clear()
+        for item in items:
+            row = QStandardItem(item.name)
+            row.setData(item.name, Qt.ItemDataRole.EditRole)
+            row.setIcon(icon_for_kind(item.kind))
+            row.setData(item.kind, KIND_ROLE)
+            self._completer_model.appendRow(row)
+
+        self._completer.setCompletionPrefix(prefix)
+
+        matches = self._completer.completionCount()
+        if matches == 0 or (matches == 1 and self._completer.currentCompletion() == prefix):
+            self._completer.popup().hide()
             return
 
-        super().keyPressEvent(event)
+        self._completer.popup().setCurrentIndex(self._completer.completionModel().index(0, 0))
+        rect = self.cursorRect()
+        rect.setWidth(
+            self._completer.popup().sizeHintForColumn(0)
+            + self._completer.popup().verticalScrollBar().sizeHint().width()
+            + 40
+        )
+        self._completer.complete(rect)
+
+    def _insert_completion(self, completion: str) -> None:
+        cursor = self.textCursor()
+        prefix_length = len(self._completer.completionPrefix())
+        cursor.movePosition(QTextCursor.MoveOperation.Left, QTextCursor.MoveMode.KeepAnchor, prefix_length)
+        cursor.insertText(completion)
+        self.setTextCursor(cursor)
 
     def _indent_selection(self, unindent: bool) -> None:
         cursor = self.textCursor()
