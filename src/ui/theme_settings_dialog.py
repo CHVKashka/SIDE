@@ -1,0 +1,159 @@
+from PyQt6.QtGui import QColor
+from PyQt6.QtWidgets import (
+    QApplication,
+    QColorDialog,
+    QComboBox,
+    QDialog,
+    QDialogButtonBox,
+    QHBoxLayout,
+    QLabel,
+    QLineEdit,
+    QMessageBox,
+    QPushButton,
+    QScrollArea,
+    QVBoxLayout,
+    QWidget,
+)
+
+from src.ui import theme_manager
+from src.ui.theme import DEFAULT_THEME, THEME_FIELDS, render_qss
+
+
+class ThemeSettingsDialog(QDialog):
+    """Настройка внешнего вида всей программы: цвет каждого элемента темы,
+    сохранение/загрузка/удаление именованных тем. Изменения применяются
+    сразу же (превью), независимо от того, сохранены они или нет.
+    """
+
+    def __init__(self, app: QApplication, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("Внешний вид программы")
+        self.resize(480, 600)
+        self._app = app
+        self._theme: dict[str, str] = dict(theme_manager.load_active_theme())
+        self._buttons: dict[str, QPushButton] = {}
+
+        scroll = QScrollArea(self)
+        scroll.setWidgetResizable(True)
+        fields_widget = QWidget(scroll)
+        fields_layout = QVBoxLayout(fields_widget)
+
+        for key, label in THEME_FIELDS:
+            if key is None:
+                header = QLabel(f"<b>{label}</b>", fields_widget)
+                fields_layout.addWidget(header)
+                continue
+            row = QHBoxLayout()
+            row.addWidget(QLabel(label, fields_widget))
+            button = QPushButton(fields_widget)
+            button.clicked.connect(lambda _checked=False, k=key: self._pick_color(k))
+            self._buttons[key] = button
+            self._refresh_button(key)
+            row.addWidget(button)
+            row.addStretch()
+            fields_layout.addLayout(row)
+
+        scroll.setWidget(fields_widget)
+
+        self.theme_combo = QComboBox(self)
+        self._reload_theme_list()
+        load_button = QPushButton("Загрузить", self)
+        load_button.clicked.connect(self._load_selected)
+        delete_button = QPushButton("Удалить", self)
+        delete_button.clicked.connect(self._delete_selected)
+
+        saved_row = QHBoxLayout()
+        saved_row.addWidget(QLabel("Сохранённые темы:", self))
+        saved_row.addWidget(self.theme_combo, stretch=1)
+        saved_row.addWidget(load_button)
+        saved_row.addWidget(delete_button)
+
+        self.name_edit = QLineEdit(self)
+        self.name_edit.setPlaceholderText("Название темы")
+        save_button = QPushButton("Сохранить как…", self)
+        save_button.clicked.connect(self._save_as)
+
+        save_row = QHBoxLayout()
+        save_row.addWidget(self.name_edit, stretch=1)
+        save_row.addWidget(save_button)
+
+        reset_button = QPushButton("Сбросить к стандартной", self)
+        reset_button.clicked.connect(self._reset_default)
+
+        close_buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close, self)
+        close_buttons.rejected.connect(self.close)
+        close_buttons.accepted.connect(self.close)
+
+        outer = QVBoxLayout(self)
+        outer.addWidget(scroll, stretch=1)
+        outer.addLayout(saved_row)
+        outer.addLayout(save_row)
+        outer.addWidget(reset_button)
+        outer.addWidget(close_buttons)
+
+    def _pick_color(self, key: str) -> None:
+        color = QColorDialog.getColor(QColor(self._theme.get(key, DEFAULT_THEME[key])), self, "Выберите цвет")
+        if color.isValid():
+            self._theme[key] = color.name()
+            self._refresh_button(key)
+            self._apply_live()
+
+    def _refresh_button(self, key: str) -> None:
+        color = QColor(self._theme.get(key, DEFAULT_THEME[key]))
+        text_color = "#000000" if color.lightness() > 128 else "#ffffff"
+        button = self._buttons[key]
+        button.setText(color.name())
+        button.setStyleSheet(f"background-color: {color.name()}; color: {text_color};")
+
+    def _apply_live(self) -> None:
+        self._app.setStyleSheet(render_qss(self._theme))
+
+    def _reload_theme_list(self) -> None:
+        self.theme_combo.clear()
+        self.theme_combo.addItems(theme_manager.list_themes())
+
+    def _save_as(self) -> None:
+        name = self.name_edit.text().strip()
+        if not name:
+            QMessageBox.warning(self, "Сохранение темы", "Укажите название темы.")
+            return
+
+        theme_manager.save_theme(name, self._theme)
+        theme_manager.set_active_theme_name(name)
+        self._reload_theme_list()
+        index = self.theme_combo.findText(name)
+        if index >= 0:
+            self.theme_combo.setCurrentIndex(index)
+        QMessageBox.information(self, "Сохранение темы", f"Тема «{name}» сохранена и активирована.")
+
+    def _load_selected(self) -> None:
+        name = self.theme_combo.currentText()
+        if not name:
+            return
+
+        self._theme = theme_manager.load_theme(name)
+        theme_manager.set_active_theme_name(name)
+        for key in self._buttons:
+            self._refresh_button(key)
+        self._apply_live()
+
+    def _delete_selected(self) -> None:
+        name = self.theme_combo.currentText()
+        if not name:
+            return
+
+        answer = QMessageBox.question(self, "Удаление темы", f"Удалить тему «{name}»?")
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+
+        theme_manager.delete_theme(name)
+        if theme_manager.get_active_theme_name() == name:
+            theme_manager.set_active_theme_name(None)
+        self._reload_theme_list()
+
+    def _reset_default(self) -> None:
+        self._theme = dict(DEFAULT_THEME)
+        for key in self._buttons:
+            self._refresh_button(key)
+        self._apply_live()
+        theme_manager.set_active_theme_name(None)
