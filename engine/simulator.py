@@ -1,7 +1,7 @@
 from collections.abc import Callable
 
 from engine.lua_runtime import LuaError, LuaRuntime
-from engine.stormworks_api import ChannelBank, InputAPI, OutputAPI, PropertyAPI, ScreenAPI
+from engine.stormworks_api import SCREEN_HEIGHT, SCREEN_WIDTH, ChannelBank, InputAPI, OutputAPI, PropertyAPI, ScreenAPI
 
 
 class Simulator:
@@ -13,13 +13,15 @@ class Simulator:
         self,
         on_print: Callable[[str], None] | None = None,
         on_error: Callable[[str], None] | None = None,
+        screen_width: int = SCREEN_WIDTH,
+        screen_height: int = SCREEN_HEIGHT,
     ):
         self._on_error = on_error or (lambda text: None)
 
         self.input_bank = ChannelBank()
         self.output_bank = ChannelBank()
         self.properties: dict[str, object] = {}
-        self.screen = ScreenAPI()
+        self.screen = ScreenAPI(screen_width, screen_height)
 
         self._runtime = LuaRuntime(on_print=on_print)
         self._loaded = False

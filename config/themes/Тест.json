@@ -1,0 +1,103 @@
+{
+  "window_bg": "#2B2B2B",
+  "widget_bg": "#3C3F41",
+  "surface_bg": "#45494A",
+  "deep_bg": "#212121",
+  "text_primary": "#A9B7C6",
+  "text_muted": "#808080",
+  "border": "#323232",
+  "accent": "#3592C4",
+  "hover_bg": "#4C5052",
+  "toolbar_bg": "#3C3F41",
+  "toolbar_button_bg": "#3C3F41",
+  "toolbar_button_checked_bg": "#214283",
+  "dock_title_bg": "#3C3F41",
+  "dock_title_text": "#A9B7C6",
+  "dock_button_hover_bg": "#4C5052",
+  "run_bg": "#499C54",
+  "run_border": "#3B7F3F",
+  "run_hover_bg": "#57B15F",
+  "run_checked_bg": "#C75450",
+  "run_checked_border": "#9E4640",
+  "run_checked_hover_bg": "#D66661",
+  "pause_checked_bg": "#C49A3C",
+  "pause_checked_border": "#9C7A2E",
+  "editor_bg": "#2B2B2B",
+  "editor_text": "#A9B7C6",
+  "console_bg": "#2B2B2B",
+  "console_text": "#6A8759",
+  "console_border": "#323232",
+  "output_bg": "#2B2B2B",
+  "output_text": "#6897BB",
+  "output_border": "#323232",
+  "input_bg": "#2B2B2B",
+  "input_text": "#A9B7C6",
+  "gutter_bg": "#313335",
+  "gutter_text": "#606366",
+  "highlighter": {
+    "keyword": {
+      "color": "#cc7832",
+      "words": [
+        "and",
+        "break",
+        "do",
+        "else",
+        "elseif",
+        "end",
+        "false",
+        "for",
+        "function",
+        "goto",
+        "if",
+        "in",
+        "local",
+        "nil",
+        "not",
+        "or",
+        "repeat",
+        "return",
+        "then",
+        "true",
+        "until",
+        "while"
+      ]
+    },
+    "operators": {
+      "color": "#a9b7c6",
+      "words": [
+        "==",
+        "~=",
+        "<=",
+        ">=",
+        "..",
+        "<",
+        ">",
+        "=",
+        "+",
+        "-",
+        "*",
+        "/",
+        "%",
+        "^",
+        "#"
+      ]
+    },
+    "number": {
+      "color": "#6897bb",
+      "pattern": "\\b[0-9]+\\.?[0-9]*\\b"
+    },
+    "string": {
+      "color": "#6a8759",
+      "pattern": "\\\".*?\\\"|'.*?'"
+    },
+    "call": {
+      "color": "#ffc66d",
+      "pattern": "\\b[A-Za-z_][A-Za-z0-9_]*(?=\\s*\\()"
+    },
+    "comment": {
+      "color": "#808080",
+      "pattern": "--.*"
+    },
+    "custom_groups": []
+  }
+}

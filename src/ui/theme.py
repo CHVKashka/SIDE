@@ -358,6 +358,26 @@ QPushButton:pressed {
     color: #ffffff;
 }
 
+QComboBox {
+    background: $surface_bg;
+    color: $text_primary;
+    border: 1px solid $border;
+    border-radius: 4px;
+    padding: 4px 8px;
+}
+
+QComboBox:hover {
+    border-color: $accent;
+}
+
+QComboBox QAbstractItemView {
+    background: $surface_bg;
+    color: $text_primary;
+    border: 1px solid $border;
+    selection-background-color: $accent;
+    selection-color: #ffffff;
+}
+
 QScrollBar:vertical, QScrollBar:horizontal {
     background: $window_bg;
     border: none;

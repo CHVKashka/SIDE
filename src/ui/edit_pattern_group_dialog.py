@@ -13,13 +13,24 @@ from PyQt6.QtWidgets import (
 
 class EditPatternGroupDialog(QDialog):
     """Редактирование группы подсветки, заданной регулярным выражением
-    (`number`, `string`, `call`, `comment`) — само выражение и цвет.
+    (например "Числа", "Строки", "Комментарии") — название, само
+    выражение и цвет.
     """
 
-    def __init__(self, parent=None, title: str = "Изменить группу", pattern: str = "", color: QColor | None = None):
+    def __init__(
+        self,
+        parent=None,
+        title: str = "Изменить группу",
+        name: str = "",
+        pattern: str = "",
+        color: QColor | None = None,
+    ):
         super().__init__(parent)
         self.setWindowTitle(title)
         self._color = QColor(color) if color is not None else QColor("#C9CDD6")
+
+        self.name_edit = QLineEdit(name, self)
+        self.name_edit.setPlaceholderText("Например: Числа")
 
         self.pattern_edit = QLineEdit(pattern, self)
         self.pattern_edit.setPlaceholderText(r"Например: \b[0-9]+\.?[0-9]*\b")
@@ -29,6 +40,7 @@ class EditPatternGroupDialog(QDialog):
         self._refresh_color_button()
 
         layout = QFormLayout(self)
+        layout.addRow("Название", self.name_edit)
         layout.addRow("Регулярное выражение", self.pattern_edit)
         layout.addRow("Цвет", self.color_button)
 
@@ -51,6 +63,9 @@ class EditPatternGroupDialog(QDialog):
         self.color_button.setStyleSheet(f"background-color: {self._color.name()}; color: {text_color};")
 
     def _on_accept(self) -> None:
+        if not self.name_edit.text().strip():
+            QMessageBox.warning(self, self.windowTitle(), "Укажите название группы.")
+            return
         text = self.pattern_edit.text().strip()
         if not text:
             QMessageBox.warning(self, self.windowTitle(), "Регулярное выражение не может быть пустым.")
@@ -59,6 +74,9 @@ class EditPatternGroupDialog(QDialog):
             QMessageBox.warning(self, self.windowTitle(), "Некорректное регулярное выражение.")
             return
         self.accept()
+
+    def group_name(self) -> str:
+        return self.name_edit.text().strip()
 
     def pattern(self) -> str:
         return self.pattern_edit.text().strip()

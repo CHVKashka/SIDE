@@ -16,6 +16,7 @@ from PyQt6.QtWidgets import (
 )
 
 from src.ui import theme_manager
+from src.ui.lua_syntax_highlighter import LuaSyntaxHighlighter
 from src.ui.theme import DEFAULT_THEME, THEME_FIELDS, render_qss
 
 
@@ -23,13 +24,17 @@ class ThemeSettingsDialog(QDialog):
     """Настройка внешнего вида всей программы: цвет каждого элемента темы,
     сохранение/загрузка/удаление именованных тем. Изменения применяются
     сразу же (превью), независимо от того, сохранены они или нет.
+
+    Настройки подсветки синтаксиса (см. `highlighter`) — часть той же темы:
+    сохраняются/загружаются/сбрасываются вместе с цветами интерфейса.
     """
 
-    def __init__(self, app: QApplication, parent=None):
+    def __init__(self, app: QApplication, highlighter: LuaSyntaxHighlighter, parent=None):
         super().__init__(parent)
         self.setWindowTitle("Внешний вид программы")
         self.resize(480, 600)
         self._app = app
+        self._highlighter = highlighter
         self._theme: dict[str, str] = dict(theme_manager.load_active_theme())
         self._buttons: dict[str, QPushButton] = {}
 
@@ -69,6 +74,7 @@ class ThemeSettingsDialog(QDialog):
         saved_row.addWidget(delete_button)
 
         self.name_edit = QLineEdit(self)
+        self.name_edit.setText(theme_manager.get_active_theme_name() or "")
         self.name_edit.setPlaceholderText("Название темы")
         save_button = QPushButton("Сохранить как…", self)
         save_button.clicked.connect(self._save_as)
@@ -118,7 +124,10 @@ class ThemeSettingsDialog(QDialog):
             QMessageBox.warning(self, "Сохранение темы", "Укажите название темы.")
             return
 
-        theme_manager.save_theme(name, self._theme)
+        theme_to_save = dict(self._theme)
+        theme_to_save["highlighter"] = self._highlighter.to_theme_dict()
+
+        theme_manager.save_theme(name, theme_to_save)
         theme_manager.set_active_theme_name(name)
         self._reload_theme_list()
         index = self.theme_combo.findText(name)
@@ -133,9 +142,11 @@ class ThemeSettingsDialog(QDialog):
 
         self._theme = theme_manager.load_theme(name)
         theme_manager.set_active_theme_name(name)
+        self.name_edit.setText(name)
         for key in self._buttons:
             self._refresh_button(key)
         self._apply_live()
+        self._highlighter.import_state(self._theme.get("highlighter", {}))
 
     def _delete_selected(self) -> None:
         name = self.theme_combo.currentText()
@@ -157,3 +168,5 @@ class ThemeSettingsDialog(QDialog):
             self._refresh_button(key)
         self._apply_live()
         theme_manager.set_active_theme_name(None)
+        self.name_edit.setText("")
+        self._highlighter.reset_to_defaults()

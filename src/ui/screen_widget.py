@@ -1,23 +1,64 @@
-from PyQt6.QtCore import QPointF, QRectF, Qt
-from PyQt6.QtGui import QColor, QPainter, QPolygonF
+from PyQt6.QtCore import QPointF, QRectF, Qt, pyqtSignal
+from PyQt6.QtGui import QColor, QPainter, QPen, QPolygonF
 from PyQt6.QtWidgets import QWidget
+
+BORDER_COLOR = QColor("red")
 
 
 class ScreenWidget(QWidget):
     """Отрисовывает команды `screen.draw*` из engine.stormworks_api.ScreenAPI —
     симуляция экрана Stormworks-микроконтроллера (аналог превью в Pony IDE).
+
+    Границы экрана всегда обведены красной рамкой. Масштаб настраивается
+    поверх автоподгонки под размер дока — колесом с `Ctrl` (как в редакторе
+    кода) или кнопками `MonitorDock`; `zoomChanged` уведомляет о новом
+    значении (в процентах), чтобы внешний UI мог отразить его независимо
+    от того, что вызвало изменение.
     """
+
+    MIN_ZOOM = 0.25
+    MAX_ZOOM = 8.0
+    ZOOM_STEP = 0.25
+
+    zoomChanged = pyqtSignal(int)
 
     def __init__(self, parent: QWidget | None = None):
         super().__init__(parent)
         self._commands: list[tuple] = []
         self._screen_size = (96, 96)
+        self._zoom = 1.0
         self.setMinimumSize(96, 96)
+        self.setFocusPolicy(Qt.FocusPolicy.WheelFocus)
 
     def update_screen(self, commands: list[tuple], width: int, height: int) -> None:
         self._commands = commands
         self._screen_size = (width, height)
         self.update()
+
+    # ---- зум ----
+    def zoom_in(self) -> None:
+        self._set_zoom(self._zoom + self.ZOOM_STEP)
+
+    def zoom_out(self) -> None:
+        self._set_zoom(self._zoom - self.ZOOM_STEP)
+
+    def reset_zoom(self) -> None:
+        self._set_zoom(1.0)
+
+    def zoom_percent(self) -> int:
+        return round(self._zoom * 100)
+
+    def _set_zoom(self, value: float) -> None:
+        self._zoom = max(self.MIN_ZOOM, min(self.MAX_ZOOM, value))
+        self.zoomChanged.emit(self.zoom_percent())
+        self.update()
+
+    def wheelEvent(self, event) -> None:
+        if event.modifiers() & Qt.KeyboardModifier.ControlModifier:
+            self.zoom_in() if event.angleDelta().y() > 0 else self.zoom_out()
+            event.accept()
+            return
+        super().wheelEvent(event)
 
     def paintEvent(self, event) -> None:
         painter = QPainter(self)
@@ -28,7 +69,8 @@ class ScreenWidget(QWidget):
         if screen_w <= 0 or screen_h <= 0:
             return
 
-        scale = min(self.width() / screen_w, self.height() / screen_h)
+        base_scale = min(self.width() / screen_w, self.height() / screen_h)
+        scale = base_scale * self._zoom
         offset_x = (self.width() - screen_w * scale) / 2
         offset_y = (self.height() - screen_h * scale) / 2
         painter.translate(offset_x, offset_y)
@@ -37,6 +79,15 @@ class ScreenWidget(QWidget):
 
         for command in self._commands:
             self._draw_command(painter, command)
+
+        # Граница текущего разрешения экрана — всегда поверх содержимого,
+        # толщина пера скорректирована на масштаб, чтобы оставаться тонкой линией.
+        painter.setClipping(False)
+        border_pen = QPen(BORDER_COLOR)
+        border_pen.setWidthF(max(1.0, 1.5 / scale))
+        painter.setPen(border_pen)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.drawRect(QRectF(0, 0, screen_w, screen_h))
 
     @staticmethod
     def _draw_command(painter: QPainter, command: tuple) -> None:

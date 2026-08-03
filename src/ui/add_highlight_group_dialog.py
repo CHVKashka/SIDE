@@ -20,7 +20,6 @@ class AddHighlightGroupDialog(QDialog):
         name: str = "",
         keywords: list[str] | None = None,
         color: QColor | None = None,
-        name_editable: bool = True,
     ):
         super().__init__(parent)
         self.setWindowTitle(title)
@@ -28,7 +27,6 @@ class AddHighlightGroupDialog(QDialog):
 
         self.name_edit = QLineEdit(name, self)
         self.name_edit.setPlaceholderText("Например: Встроенные функции")
-        self.name_edit.setEnabled(name_editable)
 
         self.keywords_edit = QLineEdit(", ".join(keywords or []), self)
         self.keywords_edit.setPlaceholderText("Ключевые слова через запятую или пробел")

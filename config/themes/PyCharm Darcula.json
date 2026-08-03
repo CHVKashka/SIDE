@@ -33,5 +33,130 @@
   "input_bg": "#2B2B2B",
   "input_text": "#A9B7C6",
   "gutter_bg": "#313335",
-  "gutter_text": "#606366"
+  "gutter_text": "#606366",
+  "highlighter": {
+    "groups": [
+      {
+        "key": "keyword",
+        "label": "Ключевые слова",
+        "color": "#c32669",
+        "words": [
+          "and",
+          "break",
+          "do",
+          "else",
+          "elseif",
+          "end",
+          "false",
+          "for",
+          "function",
+          "goto",
+          "if",
+          "in",
+          "local",
+          "nil",
+          "not",
+          "or",
+          "repeat",
+          "return",
+          "then",
+          "true",
+          "until",
+          "while"
+        ]
+      },
+      {
+        "key": "operators",
+        "label": "Операторы",
+        "color": "#a9b7c6",
+        "words": [
+          "==",
+          "~=",
+          "<=",
+          ">=",
+          "..",
+          "<",
+          ">",
+          "=",
+          "+",
+          "-",
+          "*",
+          "/",
+          "%",
+          "^",
+          "#"
+        ]
+      },
+      {
+        "key": "number",
+        "label": "Числа",
+        "color": "#6897bb",
+        "pattern": "\\b[0-9]+\\.?[0-9]*\\b"
+      },
+      {
+        "key": "string",
+        "label": "Строки",
+        "color": "#6a8759",
+        "pattern": "\\\".*?\\\"|'.*?'"
+      },
+      {
+        "key": "call",
+        "label": "Вызовы функций",
+        "color": "#ffc66d",
+        "pattern": "\\b[A-Za-z_][A-Za-z0-9_]*(?=\\s*\\()"
+      },
+      {
+        "key": "comment",
+        "label": "Комментарии",
+        "color": "#808080",
+        "pattern": "--.*"
+      },
+      {
+        "key": "дебаг_функции",
+        "label": "Дебаг функции",
+        "color": "#ff5500",
+        "words": [
+          "print"
+        ]
+      },
+      {
+        "key": "точки_входа",
+        "label": "Точки входа",
+        "color": "#1b6acc",
+        "words": [
+          "onTick",
+          "onDraw",
+          "httpReply"
+        ]
+      },
+      {
+        "key": "ключевые_функции",
+        "label": "Ключевые функции",
+        "color": "#01625f",
+        "words": [
+          "input",
+          "output",
+          "screen"
+        ]
+      },
+      {
+        "key": "ввод_вывод_number",
+        "label": "Ввод/вывод number",
+        "color": "#30672d",
+        "words": [
+          "getNumber",
+          "setNumber"
+        ]
+      },
+      {
+        "key": "ввод_вывод_bool",
+        "label": "Ввод/вывод bool",
+        "color": "#b53b55",
+        "words": [
+          "getBool",
+          "setBool"
+        ]
+      }
+    ]
+  }
 }

@@ -1,11 +1,8 @@
-import json
 import re
 from dataclasses import dataclass
 
 from PyQt6.QtCore import QRegularExpression
 from PyQt6.QtGui import QColor, QFont, QSyntaxHighlighter, QTextCharFormat, QTextDocument
-
-from src.ui.settings import get_settings
 
 LUA_KEYWORDS = (
     "and", "break", "do", "else", "elseif", "end", "false", "for",
@@ -15,37 +12,45 @@ LUA_KEYWORDS = (
 
 LUA_OPERATORS = ("==", "~=", "<=", ">=", "..", "<", ">", "=", "+", "-", "*", "/", "%", "^", "#")
 
-CUSTOM_GROUPS_SETTING = "LuaHighlighter/custom_groups"
-CUSTOM_KEY_PREFIX = "custom_"
-LUA_HIGHLIGHTER_GROUP = "LuaHighlighter"
+# Находит список параметров любого объявления функции: `function name(...)`,
+# `function tbl.method(...)`, `function tbl:method(...)`, `function(...)`
+# (анонимная), опционально с `local` перед `function` — само слово `local`
+# в паттерн включать не нужно, т.к. globalMatch ищет совпадение в любом месте строки.
+PARAMETER_LIST_PATTERN = QRegularExpression(r"function\s*[\w:.]*\s*\(([^)]*)\)")
+PARAMETER_IDENTIFIER_PATTERN = QRegularExpression(r"[A-Za-z_]\w*")
 
 
 @dataclass(frozen=True)
-class HighlightCategory:
+class HighlightGroupDefault:
     key: str
     label: str
-    default_color: str
+    color: str
     bold: bool = False
     italic: bool = False
-    default_words: tuple[str, ...] | None = None
+    words: tuple[str, ...] | None = None
     word_boundary: bool = True
-    default_pattern: str | None = None
+    pattern: str | None = None
+    parameters: bool = False
 
 
+# Стартовый набор групп — не привилегированный список, просто дефолтные
+# значения. Пользователь может переименовать, изменить или удалить любую
+# из них наравне со своими собственными группами.
 # Цвета соответствуют классической теме PyCharm Darcula.
-CATEGORIES: tuple[HighlightCategory, ...] = (
-    HighlightCategory("keyword", "Ключевые слова", "#CC7832", default_words=LUA_KEYWORDS, word_boundary=True),
-    HighlightCategory("operators", "Операторы", "#A9B7C6", default_words=LUA_OPERATORS, word_boundary=False),
-    HighlightCategory("number", "Числа", "#6897BB", default_pattern=r"\b[0-9]+\.?[0-9]*\b"),
-    HighlightCategory("string", "Строки", "#6A8759", default_pattern=r"\".*?\"|'.*?'"),
-    HighlightCategory("call", "Вызовы функций", "#FFC66D", default_pattern=r"\b[A-Za-z_][A-Za-z0-9_]*(?=\s*\()"),
-    HighlightCategory("comment", "Комментарии", "#808080", italic=True, default_pattern=r"--.*"),
+DEFAULT_GROUPS: tuple[HighlightGroupDefault, ...] = (
+    HighlightGroupDefault("keyword", "Ключевые слова", "#CC7832", words=LUA_KEYWORDS, word_boundary=True),
+    HighlightGroupDefault("operators", "Операторы", "#A9B7C6", words=LUA_OPERATORS, word_boundary=False),
+    HighlightGroupDefault("number", "Числа", "#6897BB", pattern=r"\b[0-9]+\.?[0-9]*\b"),
+    HighlightGroupDefault("string", "Строки", "#6A8759", pattern=r"\".*?\"|'.*?'"),
+    HighlightGroupDefault("call", "Вызовы функций", "#FFC66D", pattern=r"\b[A-Za-z_][A-Za-z0-9_]*(?=\s*\()"),
+    HighlightGroupDefault("parameters", "Параметры функций", "#9876AA", parameters=True),
+    HighlightGroupDefault("comment", "Комментарии", "#808080", italic=True, pattern=r"--.*"),
 )
 
 
 def _slugify(label: str) -> str:
-    slug = re.sub(r"[^a-zA-Z0-9]+", "_", label.strip().lower()).strip("_")
-    return f"{CUSTOM_KEY_PREFIX}{slug or 'group'}"
+    slug = re.sub(r"[^\w]+", "_", label.strip().lower(), flags=re.UNICODE).strip("_")
+    return slug or "group"
 
 
 def _build_word_pattern(words: list[str], boundary: bool) -> QRegularExpression:
@@ -55,60 +60,40 @@ def _build_word_pattern(words: list[str], boundary: bool) -> QRegularExpression:
 
 
 class LuaSyntaxHighlighter(QSyntaxHighlighter):
-    """Подсветка синтаксиса Lua с настраиваемыми пользователем группами.
+    """Подсветка синтаксиса Lua: произвольный набор равноправных групп.
 
-    Группы бывают двух видов:
-    - словарные (`keyword`, `operators` и все пользовательские) — список
-      слов/символов и цвет можно менять (`update_builtin_words` /
-      `update_custom_group`); пользовательские группы можно ещё и удалять
-      (`remove_custom_group`), встроенные — только редактировать;
-    - по регулярному выражению (`number`, `string`, `call`, `comment`) —
-      само выражение и цвет можно менять через `update_pattern_group`.
+    Группа — словарная (список слов/символов, `is_word_group`), заданная
+    регулярным выражением (`is_pattern_group`), либо особая группа
+    "параметры функций" (`is_parameter_group`) — она находит имена
+    переменных в списке параметров объявления функции
+    (`function name(a, b)`), а не просто по regex на весь текст. Никаких
+    "неудаляемых" встроенных групп нет: любую можно переименовать (кроме
+    параметров функций — там нечего переименовывать по словам/паттерну,
+    только цвет) и удалить через `update_word_group`/`update_pattern_group`/
+    `remove_group`. `DEFAULT_GROUPS` — просто стартовый набор, к которому
+    возвращает `reset_to_defaults()`.
 
-    Всё хранится в `config/settings.ini` (секция `LuaHighlighter`) и
-    восстанавливается при следующем запуске. `reset_to_defaults()`
-    возвращает все группы (и удаляет пользовательские) к заводским значениям.
+    Порядок применения групп при подсветке = порядок их определения (важно
+    для перекрывающихся совпадений — например, чтобы комментарии
+    перекрывали подсветку внутри себя, если группа "Комментарии" идёт
+    последней).
+
+    Состояние — часть темы оформления (`to_theme_dict`/`import_state`),
+    сохраняется через `HighlightSettingsDialog` в JSON темы.
     """
 
-    def __init__(self, document: QTextDocument):
+    def __init__(self, document: QTextDocument, initial_state: dict | None = None):
         super().__init__(document)
-        self.settings = get_settings()
 
         self._formats: dict[str, QTextCharFormat] = {}
         self._labels: dict[str, str] = {}
         self._word_lists: dict[str, list[str]] = {}
         self._patterns: dict[str, QRegularExpression] = {}
         self._boundary: dict[str, bool] = {}
-        self._structural_patterns: dict[str, QRegularExpression] = {}
-        self._removable: set[str] = set()
+        self._regex_groups: dict[str, QRegularExpression] = {}
+        self._parameter_groups: set[str] = set()
 
-        self._load_builtin_categories()
-        self._load_custom_groups_into_state()
-        self._rebuild_token_rules()
-
-    def _load_builtin_categories(self) -> None:
-        for category in CATEGORIES:
-            color = self.settings.value(self._setting_key(category.key), category.default_color)
-            self._formats[category.key] = self._make_format(color, bold=category.bold, italic=category.italic)
-            self._labels[category.key] = category.label
-            if category.default_words is not None:
-                words = self._load_words(category.key, list(category.default_words))
-                self._word_lists[category.key] = words
-                self._boundary[category.key] = category.word_boundary
-                self._patterns[category.key] = _build_word_pattern(words, category.word_boundary)
-            elif category.default_pattern is not None:
-                pattern_str = self._load_pattern(category.key, category.default_pattern)
-                self._structural_patterns[category.key] = QRegularExpression(pattern_str)
-
-    def _load_custom_groups_into_state(self) -> None:
-        for group in self._load_custom_groups():
-            key, label, color, words = group["key"], group["label"], group["color"], group["keywords"]
-            self._formats[key] = self._make_format(color)
-            self._labels[key] = label
-            self._word_lists[key] = words
-            self._boundary[key] = False
-            self._patterns[key] = _build_word_pattern(words, False)
-            self._removable.add(key)
+        self.import_state(initial_state or {})
 
     @staticmethod
     def _make_format(color: str, bold: bool = False, italic: bool = False) -> QTextCharFormat:
@@ -120,29 +105,17 @@ class LuaSyntaxHighlighter(QSyntaxHighlighter):
             fmt.setFontItalic(True)
         return fmt
 
-    @staticmethod
-    def _setting_key(key: str) -> str:
-        return f"{LUA_HIGHLIGHTER_GROUP}/{key}_color"
-
-    @staticmethod
-    def _words_setting_key(key: str) -> str:
-        return f"{LUA_HIGHLIGHTER_GROUP}/{key}_words"
-
-    @staticmethod
-    def _pattern_setting_key(key: str) -> str:
-        return f"{LUA_HIGHLIGHTER_GROUP}/{key}_pattern"
-
-    def is_removable(self, key: str) -> bool:
-        return key in self._removable
-
     def is_word_group(self, key: str) -> bool:
         return key in self._word_lists
 
     def is_pattern_group(self, key: str) -> bool:
-        return key in self._structural_patterns
+        return key in self._regex_groups
+
+    def is_parameter_group(self, key: str) -> bool:
+        return key in self._parameter_groups
 
     def all_categories(self) -> list[tuple[str, str]]:
-        """Ключ и подпись каждой группы (встроенные, затем пользовательские) — для UI настроек."""
+        """Ключ и подпись каждой группы, в порядке определения — для UI настроек."""
         return list(self._labels.items())
 
     def color_for(self, key: str) -> QColor:
@@ -152,167 +125,209 @@ class LuaSyntaxHighlighter(QSyntaxHighlighter):
         return list(self._word_lists.get(key, []))
 
     def pattern_for(self, key: str) -> str:
-        return self._structural_patterns[key].pattern()
+        return self._regex_groups[key].pattern()
 
     def label_for(self, key: str) -> str:
         return self._labels[key]
 
+    def _unique_key(self, label: str, exclude: str | None = None) -> str:
+        base = _slugify(label)
+        existing = set(self._labels) - ({exclude} if exclude else set())
+        key = base
+        suffix = 2
+        while key in existing:
+            key = f"{base}_{suffix}"
+            suffix += 1
+        return key
+
     def set_color(self, key: str, color: QColor) -> None:
         self._formats[key].setForeground(color)
-        if self.is_removable(key):
-            self._persist_custom_groups()
-        else:
-            self.settings.setValue(self._setting_key(key), color.name())
         self.rehighlight()
 
-    def update_builtin_words(self, key: str, words: list[str], color: QColor) -> None:
-        """Редактирует список слов/символов и цвет встроенной словарной группы (`keyword`, `operators`)."""
-        if self.is_removable(key) or key not in self._word_lists:
-            raise ValueError("Эта группа не поддерживает редактирование списка слов")
+    def add_word_group(self, label: str, words: list[str], color: QColor) -> str:
+        """Добавляет новую словарную группу по списку ключевых слов/символов."""
         words = [word for word in words if word.strip()]
+        if not label.strip():
+            raise ValueError("Название группы не может быть пустым")
         if not words:
             raise ValueError("Нужно указать хотя бы одно ключевое слово")
 
-        self._formats[key].setForeground(color)
+        key = self._unique_key(label)
+        self._formats[key] = self._make_format(color.name())
+        self._labels[key] = label.strip()
         self._word_lists[key] = words
-        self._patterns[key] = _build_word_pattern(words, self._boundary.get(key, True))
+        self._boundary[key] = False
+        self._patterns[key] = _build_word_pattern(words, False)
         self._rebuild_token_rules()
-
-        self.settings.setValue(self._setting_key(key), color.name())
-        self.settings.setValue(self._words_setting_key(key), json.dumps(words))
         self.rehighlight()
+        return key
 
-    def update_pattern_group(self, key: str, pattern: str, color: QColor) -> None:
-        """Редактирует регулярное выражение и цвет группы `number`/`string`/`call`/`comment`."""
-        if key not in self._structural_patterns:
-            raise ValueError("Эта группа не поддерживает редактирование по регулярному выражению")
+    def update_word_group(self, key: str, label: str, words: list[str], color: QColor) -> str:
+        """Переименовывает/правит словарную группу. Возвращает (возможно новый) ключ."""
+        words = [word for word in words if word.strip()]
+        if not label.strip():
+            raise ValueError("Название группы не может быть пустым")
+        if not words:
+            raise ValueError("Нужно указать хотя бы одно ключевое слово")
+
+        new_label = label.strip()
+        new_key = key if new_label == self._labels[key] else self._unique_key(new_label, exclude=key)
+        boundary = self._boundary.get(key, False)
+        if new_key != key:
+            self._remove_key(key)
+
+        self._formats[new_key] = self._make_format(color.name())
+        self._labels[new_key] = new_label
+        self._word_lists[new_key] = words
+        self._boundary[new_key] = boundary
+        self._patterns[new_key] = _build_word_pattern(words, boundary)
+        self._rebuild_token_rules()
+        self.rehighlight()
+        return new_key
+
+    def update_pattern_group(self, key: str, label: str, pattern: str, color: QColor) -> str:
+        """Переименовывает/правит группу по регулярному выражению. Возвращает (возможно новый) ключ."""
         pattern = pattern.strip()
+        if not label.strip():
+            raise ValueError("Название группы не может быть пустым")
         if not pattern:
             raise ValueError("Регулярное выражение не может быть пустым")
         regex = QRegularExpression(pattern)
         if not regex.isValid():
             raise ValueError(f"Некорректное регулярное выражение: {regex.errorString()}")
 
-        self._formats[key].setForeground(color)
-        self._structural_patterns[key] = regex
-        self._rebuild_token_rules()
+        new_label = label.strip()
+        new_key = key if new_label == self._labels[key] else self._unique_key(new_label, exclude=key)
+        if new_key != key:
+            self._remove_key(key)
 
-        self.settings.setValue(self._setting_key(key), color.name())
-        self.settings.setValue(self._pattern_setting_key(key), pattern)
+        self._formats[new_key] = self._make_format(color.name())
+        self._labels[new_key] = new_label
+        self._regex_groups[new_key] = regex
+        self._rebuild_token_rules()
+        self.rehighlight()
+        return new_key
+
+    def remove_group(self, key: str) -> None:
+        self._remove_key(key)
+        self._rebuild_token_rules()
         self.rehighlight()
 
-    def add_custom_group(self, label: str, keywords: list[str], color: QColor) -> str:
-        keywords = [word for word in keywords if word.strip()]
-        if not label.strip():
-            raise ValueError("Название группы не может быть пустым")
-        if not keywords:
-            raise ValueError("Нужно указать хотя бы одно ключевое слово")
-
-        key = _slugify(label)
-        self._formats[key] = self._make_format(color.name())
-        self._labels[key] = label.strip()
-        self._word_lists[key] = keywords
-        self._boundary[key] = False
-        self._patterns[key] = _build_word_pattern(keywords, False)
-        self._removable.add(key)
-        self._rebuild_token_rules()
-
-        self._persist_custom_groups()
-        self.rehighlight()
-        return key
-
-    def update_custom_group(self, key: str, label: str, keywords: list[str], color: QColor) -> None:
-        if not self.is_removable(key):
-            raise ValueError("Встроенные группы нельзя переименовать")
-        keywords = [word for word in keywords if word.strip()]
-        if not label.strip():
-            raise ValueError("Название группы не может быть пустым")
-        if not keywords:
-            raise ValueError("Нужно указать хотя бы одно ключевое слово")
-
-        self._formats[key].setForeground(color)
-        self._labels[key] = label.strip()
-        self._word_lists[key] = keywords
-        self._patterns[key] = _build_word_pattern(keywords, False)
-        self._rebuild_token_rules()
-
-        self._persist_custom_groups()
-        self.rehighlight()
-
-    def remove_custom_group(self, key: str) -> None:
-        if not self.is_removable(key):
-            raise ValueError("Встроенные группы нельзя удалить")
-
+    def _remove_key(self, key: str) -> None:
         self._formats.pop(key, None)
         self._labels.pop(key, None)
         self._word_lists.pop(key, None)
         self._patterns.pop(key, None)
         self._boundary.pop(key, None)
-        self._removable.discard(key)
-        self._rebuild_token_rules()
-
-        self._persist_custom_groups()
-        self.rehighlight()
+        self._regex_groups.pop(key, None)
+        self._parameter_groups.discard(key)
 
     def reset_to_defaults(self) -> None:
-        """Сбрасывает все группы к заводским значениям и удаляет пользовательские."""
-        self.settings.beginGroup(LUA_HIGHLIGHTER_GROUP)
-        self.settings.remove("")
-        self.settings.endGroup()
+        """Возвращает набор групп к стартовым значениям `DEFAULT_GROUPS`."""
+        self.import_state({})
 
+    def to_theme_dict(self) -> dict:
+        """Сериализует текущий набор групп для сохранения в JSON темы."""
+        groups = []
+        for key, label in self._labels.items():
+            entry: dict = {"key": key, "label": label, "color": self.color_for(key).name()}
+            if key in self._parameter_groups:
+                entry["kind"] = "parameters"
+            elif key in self._word_lists:
+                entry["words"] = list(self._word_lists[key])
+            else:
+                entry["pattern"] = self._regex_groups[key].pattern()
+            groups.append(entry)
+        return {"groups": groups}
+
+    def import_state(self, state: dict) -> None:
+        """Загружает набор групп из словаря темы (см. `to_theme_dict`).
+
+        Пустой/отсутствующий `"groups"` равносилен полному сбросу к `DEFAULT_GROUPS`.
+        """
         self._formats.clear()
         self._labels.clear()
         self._word_lists.clear()
         self._patterns.clear()
         self._boundary.clear()
-        self._structural_patterns.clear()
-        self._removable.clear()
+        self._regex_groups.clear()
+        self._parameter_groups.clear()
 
-        self._load_builtin_categories()
+        groups = state.get("groups") or [
+            {
+                "key": default.key,
+                "label": default.label,
+                "color": default.color,
+                "words": list(default.words) if default.words is not None else None,
+                "pattern": default.pattern,
+                "kind": "parameters" if default.parameters else None,
+                "bold": default.bold,
+                "italic": default.italic,
+                "word_boundary": default.word_boundary,
+            }
+            for default in DEFAULT_GROUPS
+        ]
+
+        for group in groups:
+            key = group.get("key")
+            if not key:
+                continue
+            label = group.get("label") or key
+            color = group.get("color") or "#FFFFFF"
+            self._formats[key] = self._make_format(color, bold=group.get("bold", False), italic=group.get("italic", False))
+            self._labels[key] = label
+
+            if group.get("kind") == "parameters":
+                self._parameter_groups.add(key)
+                continue
+
+            words = group.get("words")
+            pattern = group.get("pattern")
+            if words:
+                boundary = group.get("word_boundary", False)
+                self._word_lists[key] = list(words)
+                self._boundary[key] = boundary
+                self._patterns[key] = _build_word_pattern(words, boundary)
+            elif pattern:
+                regex = QRegularExpression(pattern)
+                if regex.isValid():
+                    self._regex_groups[key] = regex
+                else:
+                    self._patterns[key] = _build_word_pattern([re.escape(pattern)], False)
+
         self._rebuild_token_rules()
         self.rehighlight()
 
     def _rebuild_token_rules(self) -> None:
-        word_rules = [(pattern, key) for key, pattern in self._patterns.items()]
-        structural_rules = [(pattern, key) for key, pattern in self._structural_patterns.items() if key != "comment"]
-        self._token_rules = structural_rules + word_rules
+        """Один общий список правил в порядке определения групп — так более
+        поздние группы (например, "Комментарии" в конце списка по умолчанию)
+        перекрывают более ранние на пересекающихся диапазонах символов.
+        Группы "параметры функций" в этот список не входят — у них особая
+        логика поиска (см. `_highlight_parameters`)."""
+        rules = []
+        for key in self._labels:
+            if key in self._parameter_groups:
+                continue
+            if key in self._patterns:
+                rules.append((self._patterns[key], key))
+            elif key in self._regex_groups:
+                rules.append((self._regex_groups[key], key))
+        self._token_rules = rules
 
-    def _load_words(self, key: str, default_words: list[str]) -> list[str]:
-        raw = self.settings.value(self._words_setting_key(key), None)
-        if not raw:
-            return default_words
-        try:
-            loaded = json.loads(raw)
-        except (TypeError, ValueError):
-            return default_words
-        return loaded if loaded else default_words
-
-    def _load_pattern(self, key: str, default_pattern: str) -> str:
-        raw = self.settings.value(self._pattern_setting_key(key), None)
-        if not raw or not QRegularExpression(raw).isValid():
-            return default_pattern
-        return raw
-
-    def _load_custom_groups(self) -> list[dict]:
-        raw = self.settings.value(CUSTOM_GROUPS_SETTING, "")
-        if not raw:
-            return []
-        try:
-            return json.loads(raw)
-        except (TypeError, ValueError):
-            return []
-
-    def _persist_custom_groups(self) -> None:
-        groups = [
-            {
-                "key": key,
-                "label": self._labels[key],
-                "color": self.color_for(key).name(),
-                "keywords": self._word_lists[key],
-            }
-            for key in self._removable
-        ]
-        self.settings.setValue(CUSTOM_GROUPS_SETTING, json.dumps(groups))
+    def _highlight_parameters(self, text: str) -> None:
+        for key in self._parameter_groups:
+            fmt = self._formats[key]
+            list_iter = PARAMETER_LIST_PATTERN.globalMatch(text)
+            while list_iter.hasNext():
+                list_match = list_iter.next()
+                params_start = list_match.capturedStart(1)
+                params_text = list_match.captured(1)
+                if params_start < 0 or not params_text:
+                    continue
+                id_iter = PARAMETER_IDENTIFIER_PATTERN.globalMatch(params_text)
+                while id_iter.hasNext():
+                    id_match = id_iter.next()
+                    self.setFormat(params_start + id_match.capturedStart(), id_match.capturedLength(), fmt)
 
     def highlightBlock(self, text: str) -> None:
         for pattern, key in self._token_rules:
@@ -322,8 +337,4 @@ class LuaSyntaxHighlighter(QSyntaxHighlighter):
                 match = match_iter.next()
                 self.setFormat(match.capturedStart(), match.capturedLength(), fmt)
 
-        comment_format = self._formats["comment"]
-        comment_iter = self._structural_patterns["comment"].globalMatch(text)
-        while comment_iter.hasNext():
-            match = comment_iter.next()
-            self.setFormat(match.capturedStart(), match.capturedLength(), comment_format)
+        self._highlight_parameters(text)
