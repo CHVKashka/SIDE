@@ -12,6 +12,13 @@ LUA_KEYWORDS = (
 
 LUA_OPERATORS = ("==", "~=", "<=", ">=", "..", "<", ">", "=", "+", "-", "*", "/", "%", "^", "#")
 
+# Специальная словарная группа «Библиотеки» — имена функций включённых
+# библиотек подсвечиваются зелёным. Это обычная редактируемая группа (её цвет
+# можно поменять в настройках подсветки), только слова в ней обновляет
+# MainWindow автоматически при включении/отключении библиотек.
+LIBRARY_GROUP_LABEL = "Библиотеки"
+LIBRARY_DEFAULT_COLOR = "#4CAF50"
+
 # Находит список параметров любого объявления функции: `function name(...)`,
 # `function tbl.method(...)`, `function tbl:method(...)`, `function(...)`
 # (анонимная), опционально с `local` перед `function` — само слово `local`
@@ -246,6 +253,54 @@ class LuaSyntaxHighlighter(QSyntaxHighlighter):
     def reset_to_defaults(self) -> None:
         """Возвращает набор групп к стартовым значениям `DEFAULT_GROUPS`."""
         self.import_state({})
+
+    # ---- специальная группа «Библиотеки» ----
+    def set_library_functions(self, words: list[str]) -> None:
+        """Обновляет группу «Библиотеки» списком имён функций включённых
+        библиотек. Пустой список убирает группу (иначе пустой word-pattern
+        совпадал бы везде и ломал подсветку)."""
+        words = sorted({word for word in words if word.strip()})
+        key = self._find_library_group_key()
+
+        if not words:
+            if key is not None:
+                self.remove_group(key)
+            return
+
+        if key is None:
+            key = self._unique_key(LIBRARY_GROUP_LABEL)
+            self._formats[key] = self._make_format(LIBRARY_DEFAULT_COLOR)
+            self._labels[key] = LIBRARY_GROUP_LABEL
+            self._word_lists[key] = words
+            self._boundary[key] = True
+            self._patterns[key] = _build_word_pattern(words, True)
+            self._insert_before_comment(key)
+            self._rebuild_token_rules()
+        else:
+            self._word_lists[key] = words
+            self._boundary[key] = True
+            self._patterns[key] = _build_word_pattern(words, True)
+            self._rebuild_token_rules()
+        self.rehighlight()
+
+    def _find_library_group_key(self) -> str | None:
+        for key, label in self._labels.items():
+            if key == "библиотеки" or label == LIBRARY_GROUP_LABEL:
+                return key
+        return None
+
+    def _insert_before_comment(self, key: str) -> None:
+        """Переставляет группу прямо перед группой комментариев, чтобы
+        комментарии перекрывали её подсветку (иначе имена функций в
+        комментариях тоже зеленели бы)."""
+        items = [(k, label) for k, label in self._labels.items() if k != key]
+        position = len(items)
+        for index, (k, _label) in enumerate(items):
+            if k == "comment" or _label == "Комментарии":
+                position = index
+                break
+        items.insert(position, (key, self._labels[key]))
+        self._labels = dict(items)
 
     def to_theme_dict(self) -> dict:
         """Сериализует текущий набор групп для сохранения в JSON темы."""

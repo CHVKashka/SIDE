@@ -136,6 +136,23 @@ class CodeEditor(QPlainTextEdit):
             "QListView::item:selected { background-color: #3A3D52; }"
         )
 
+        self._library_functions: set[str] = set()
+
+    def set_library_functions(self, names: list[str]) -> None:
+        """Имена функций включённых библиотек — предлагаются в автонаборе
+        как функции, не попадая при этом в текст файла."""
+        self._library_functions = set(names)
+
+    def set_library_mode(self, active: bool) -> None:
+        """Помечает редактор зелёным, когда открыт файл библиотеки (эталон),
+        а не файл проекта."""
+        if active:
+            self.setStyleSheet(
+                "#EditorDock_editor { background-color: #1E3A2B; border: 1px solid #2E7D4F; }"
+            )
+        else:
+            self.setStyleSheet("")
+
     # ---- нумерация строк ----
     def line_number_area_width(self) -> int:
         digits = max(1, len(str(max(1, self.blockCount()))))
@@ -328,6 +345,9 @@ class CodeEditor(QPlainTextEdit):
         }
         for static_item in STATIC_COMPLETIONS:
             items[static_item.name] = static_item
+        for name in self._library_functions:
+            if name not in items:
+                items[name] = CompletionItem(name, KIND_FUNCTION)
         return list(items.values())
 
     # ---- члены таблиц при вводе `имя.`/`имя:` ----

@@ -1,3 +1,4 @@
+import json
 import time
 from pathlib import Path
 
@@ -18,10 +19,11 @@ from PyQt6.QtWidgets import (
 )
 
 from engine.simulator_network import SimulatorNetwork, compute_active_connections
-from src import recent_projects
+from src import libraries, recent_projects
 from src.modules.connections_dock import ConnectionsDock
 from src.modules.editor_dock import EditorDock
 from src.modules.input_dock import InputDock
+from src.modules.libraries_dock import LibrariesDock
 from src.modules.log_dock import LogDock
 from src.modules.monitor_dock import MonitorDock
 from src.modules.output_dock import OutputDock
@@ -30,8 +32,13 @@ from src.project import BroadcastConfig, Project, ReceiveConfig
 from src.ui.channel_picker_dialog import ChannelPickerDialog
 from src.ui.highlight_settings_dialog import HighlightSettingsDialog
 from src.ui.receive_channel_picker_dialog import ReceiveChannelPickerDialog
+from src.ui.settings import get_settings
 from src.ui.theme_manager import load_active_theme
 from src.ui.theme_settings_dialog import ThemeSettingsDialog
+
+LIBRARIES_ENABLED_SETTING = "Libraries/enabled"
+LIBRARY_TAB_COLOR = "#4CAF50"
+
 
 APP_ICON = Path(__file__).resolve().parent.parent.parent / "Stormworks_IDE.ico"
 
@@ -63,6 +70,11 @@ class MainWindow(QMainWindow):
 
         self.project: Project | None = None
         self.current_file_name: str | None = None
+        # Имена открытых во вкладках редактора файлов, в порядке вкладок.
+        self._open_tabs: list[str] = []
+        # Вкладки, показывающие файлы библиотек (эталоны), а не файлы проекта.
+        self._library_tabs: set[str] = set()
+        self._library_dirty: set[str] = set()
         # Пока True, self.editor_dock.editor.textChanged игнорируется —
         # setPlainText() при загрузке файла тоже эмитит textChanged, и без
         # этого флага загрузка файла помечала бы его "не сохранённым".
@@ -95,6 +107,21 @@ class MainWindow(QMainWindow):
         self._setup_toolbar()
         self._setup_docks()
         self._load_initial_project()
+
+        raw = get_settings().value(LIBRARIES_ENABLED_SETTING, "")
+        if isinstance(raw, (list, tuple)):
+            enabled = [str(name) for name in raw]
+        elif isinstance(raw, str) and raw:
+            try:
+                parsed = json.loads(raw)
+            except (TypeError, ValueError):
+                parsed = []
+            enabled = [str(name) for name in parsed] if isinstance(parsed, list) else []
+        else:
+            enabled = []
+        self._enabled_libraries: set[str] = set(enabled)
+        self._refresh_libraries_dock()
+        self._refresh_library_completions_and_highlight()
 
     def _setup_toolbar(self) -> None:
         self.toolbar = QToolBar("Основная панель", self)
@@ -353,13 +380,18 @@ class MainWindow(QMainWindow):
         self._loading_file = True
         self.editor_dock.editor.setPlainText(text)
         self._loading_file = False
+        self._update_editor_library_style()
 
     def _create_unsaved_project(self) -> None:
         project = Project.new_unsaved()
         self.project = project
         self.current_file_name = "main.lua"
+        self._open_tabs = ["main.lua"]
+        self._library_tabs = set()
+        self._library_dirty = set()
         self._set_editor_text(project.read_file("main.lua"))
         self.project_tree_dock.show_project(project)
+        self._sync_tabs()
         self._update_window_title()
         self._refresh_routing_ui()
 
@@ -390,8 +422,12 @@ class MainWindow(QMainWindow):
         self.project = project
         recent_projects.add_recent_project(project.path)
         self.current_file_name = "main.lua"
+        self._open_tabs = ["main.lua"]
+        self._library_tabs = set()
+        self._library_dirty = set()
         self._set_editor_text(project.read_file("main.lua"))
         self.project_tree_dock.show_project(project)
+        self._sync_tabs()
         self._update_window_title()
         self._refresh_routing_ui()
 
@@ -412,6 +448,9 @@ class MainWindow(QMainWindow):
         self.project = project
         recent_projects.add_recent_project(project.path)
         self.project_tree_dock.show_project(project)
+        self._open_tabs = []
+        self._library_tabs = set()
+        self._library_dirty = set()
 
         files = project.list_file_names()
         if files:
@@ -419,6 +458,7 @@ class MainWindow(QMainWindow):
         else:
             self.current_file_name = None
             self._set_editor_text("")
+            self._sync_tabs()
             self._update_window_title()
             self._refresh_routing_ui()
         return True
@@ -453,6 +493,121 @@ class MainWindow(QMainWindow):
         self.project.path = Path(parent_str) / self.project.name
         return True
 
+    # ---- вкладки открытых файлов ----
+    def _is_tab_dirty(self, filename: str) -> bool:
+        if filename in self._library_tabs:
+            return filename in self._library_dirty
+        return self.project is not None and filename in self.project.dirty
+
+    def _style_tab(self, index: int, filename: str) -> None:
+        """Зелёный текст вкладок файлов библиотек (эталонов)."""
+        tabs = self.editor_dock.tabs
+        if filename in self._library_tabs:
+            tabs.setTabTextColor(index, QColor(LIBRARY_TAB_COLOR))
+        else:
+            tabs.setTabTextColor(index, QColor())
+
+    def _sync_tabs(self) -> None:
+        """Перестраивает вкладки редактора под `_open_tabs`. Текст «• имя» —
+        у файлов с несохранёнными изменениями. Вся перестройка идёт с
+        заблокированными сигналами, чтобы не эмитить `currentChanged` при
+        загрузке/смене проекта — текущую вкладку в конце выставляет сама
+        MainWindow через `current_file_name`."""
+        if self.project is None:
+            return
+        tabs = self.editor_dock.tabs
+        tabs.blockSignals(True)
+        while tabs.count():
+            tabs.removeTab(0)
+        for filename in self._open_tabs:
+            label = f"• {filename}" if self._is_tab_dirty(filename) else filename
+            index = tabs.addTab(label)
+            tabs.setTabData(index, filename)
+            self._style_tab(index, filename)
+        if self.current_file_name in self._open_tabs:
+            tabs.setCurrentIndex(self._open_tabs.index(self.current_file_name))
+        tabs.blockSignals(False)
+
+    def _update_tab_markers(self) -> None:
+        """Обновляет только маркеры «•» на вкладках — без перестройки
+        (когда поменялся лишь dirty-флаг текущего/открытого файла)."""
+        if self.project is None:
+            return
+        tabs = self.editor_dock.tabs
+        tabs.blockSignals(True)
+        for index, filename in enumerate(self._open_tabs):
+            label = f"• {filename}" if self._is_tab_dirty(filename) else filename
+            tabs.setTabText(index, label)
+        tabs.blockSignals(False)
+
+    def _on_editor_tab_changed(self, index: int) -> None:
+        if self.project is None:
+            return
+        if index < 0 or index >= len(self._open_tabs):
+            return
+        filename = self._open_tabs[index]
+        if filename == self.current_file_name:
+            return
+        self._open_tab(filename)
+
+    def _on_editor_tab_close_requested(self, index: int) -> None:
+        if 0 <= index < len(self._open_tabs):
+            self._close_editor_tab(self._open_tabs[index])
+
+    def _on_editor_tab_middle_clicked(self, filename: str) -> None:
+        self._close_editor_tab(filename)
+
+    def _close_editor_tab(self, filename: str, prompt: bool = True) -> None:
+        """Закрывает вкладку файла (сам файл остаётся в проекте или в папке
+        библиотек). Несохранённый файл спрашиваем, сохранить ли перед
+        закрытием. `prompt=False` закрывает без сохранения (удаление файла)."""
+        if filename not in self._open_tabs:
+            return
+
+        if prompt and self._is_tab_dirty(filename):
+            answer = QMessageBox.question(
+                self,
+                "Сохранить файл",
+                f"Файл «{filename}» содержит несохранённые изменения. Сохранить перед закрытием?",
+                QMessageBox.StandardButton.Save
+                | QMessageBox.StandardButton.Discard
+                | QMessageBox.StandardButton.Cancel,
+            )
+            if answer == QMessageBox.StandardButton.Cancel:
+                return
+            if answer == QMessageBox.StandardButton.Save:
+                if filename in self._library_tabs:
+                    libraries.write_library(filename, self.editor_dock.editor.toPlainText())
+                    self._library_dirty.discard(filename)
+                elif self.project is not None:
+                    if filename == self.current_file_name:
+                        self.project.save_file(filename, self.editor_dock.editor.toPlainText())
+                    try:
+                        self.project.write_file(filename)
+                    except ValueError:
+                        pass  # у проекта ещё нет папки на диске — содержимое уже в памяти
+
+        was_current = filename == self.current_file_name
+        self._open_tabs.remove(filename)
+        self._library_tabs.discard(filename)
+        self._library_dirty.discard(filename)
+
+        if was_current:
+            self.current_file_name = None
+            if self._open_tabs:
+                self._open_tab(self._open_tabs[0])
+            else:
+                self._set_editor_text("")
+                self._sync_tabs()
+                self._update_window_title()
+                self._refresh_routing_ui()
+        else:
+            self._sync_tabs()
+
+        self._update_tab_markers()
+        if self.project is not None:
+            self.project_tree_dock.refresh(self.project)
+
     def _open_file(self, filename: str) -> None:
         if self.project is None:
             return
@@ -462,37 +617,107 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, "Открыть файл", str(error))
             return
 
-        # Буфер редактора синхронизируется в память ПЕРЕД переключением —
-        # иначе несохранённые правки в прежнем файле молча терялись бы.
-        if self.current_file_name is not None and self.current_file_name != filename:
-            self.project.save_file(self.current_file_name, self.editor_dock.editor.toPlainText())
+        # Буфер редактора синхронизируется ПЕРЕД переключением — иначе
+        # несохранённые правки в прежнем файле молча терялись бы.
+        self._flush_current_buffer()
+
+        self._library_tabs.discard(filename)  # это файл проекта, а не библиотека
+        if filename not in self._open_tabs:
+            self._open_tabs.append(filename)
 
         self.current_file_name = filename
         self._set_editor_text(content)
+        self._sync_tabs()
         self._update_window_title()
         self._refresh_routing_ui()
         self._refresh_channel_values_ui()
 
+    # ---- файлы библиотек в редакторе ----
+    def _open_tab(self, filename: str) -> None:
+        """Открывает вкладку по имени — файл проекта или файл библиотеки."""
+        if filename in self._library_tabs:
+            self._open_library(filename)
+        else:
+            self._open_file(filename)
+
+    def _open_library(self, name: str) -> None:
+        """Открывает файл библиотеки в редакторе (зелёная пометка)."""
+        if self.project is None:
+            return
+        try:
+            content = libraries.read_library(name)
+        except (OSError, ValueError) as error:
+            QMessageBox.warning(self, "Открыть библиотеку", str(error))
+            return
+
+        self._flush_current_buffer()
+        self._library_tabs.add(name)
+        if name not in self._open_tabs:
+            self._open_tabs.append(name)
+
+        self.current_file_name = name
+        self._set_editor_text(content)
+        self._sync_tabs()
+        self._update_window_title()
+        self._refresh_routing_ui()
+        self._refresh_channel_values_ui()
+
+    def _flush_current_buffer(self) -> None:
+        """Синхронизирует живой буфер редактора: файл проекта — в память
+        проекта, файл библиотеки — сразу на диск."""
+        name = self.current_file_name
+        if name is None:
+            return
+        if name in self._library_tabs:
+            libraries.write_library(name, self.editor_dock.editor.toPlainText())
+            self._library_dirty.discard(name)
+        elif self.project is not None:
+            self.project.save_file(name, self.editor_dock.editor.toPlainText())
+
+    def _update_editor_library_style(self) -> None:
+        """Зелёный фон редактора, когда открыт файл библиотеки."""
+        self.editor_dock.editor.set_library_mode(self.current_file_name in self._library_tabs)
+
     def _on_editor_text_changed(self) -> None:
-        """Помечает текущий файл "не сохранён" (точка в дереве проекта) при
-        первой же правке после загрузки."""
-        if self._loading_file or self.project is None or self.current_file_name is None:
+        """Помечает текущий файл "не сохранён" (точка в дереве проекта или
+        маркер «•» на вкладке) при первой же правке после загрузки."""
+        if self._loading_file or self.current_file_name is None:
+            return
+        if self.current_file_name in self._library_tabs:
+            if self.current_file_name not in self._library_dirty:
+                self._library_dirty.add(self.current_file_name)
+                self._update_tab_markers()
+            return
+        if self.project is None:
             return
         if self.current_file_name not in self.project.dirty:
             self.project.dirty.add(self.current_file_name)
             self.project_tree_dock.refresh(self.project)
+            self._update_tab_markers()
 
     def _save_current_file(self) -> None:
         """Сохраняет на диск только текущий файл (Ctrl+S)."""
-        if self.project is None or self.current_file_name is None:
+        if self.current_file_name is None:
             return
 
+        if self.current_file_name in self._library_tabs:
+            libraries.write_library(self.current_file_name, self.editor_dock.editor.toPlainText())
+            self._library_dirty.discard(self.current_file_name)
+            self._update_tab_markers()
+            self._update_window_title()
+            self._refresh_library_completions_and_highlight()
+            self._log_console(f"Библиотека «{self.current_file_name}» сохранена.")
+            return
+
+        if self.project is None:
+            return
         self.project.save_file(self.current_file_name, self.editor_dock.editor.toPlainText())
         if not self._ensure_project_path():
             return
         self.project.write_file(self.current_file_name)
         recent_projects.add_recent_project(self.project.path)
         self.project_tree_dock.refresh(self.project)
+        self._update_tab_markers()
         self._update_window_title()
         self._log_console(f"Файл «{self.current_file_name}» сохранён.")
 
@@ -502,14 +727,14 @@ class MainWindow(QMainWindow):
         if self.project is None:
             return
 
-        if self.current_file_name is not None:
-            self.project.save_file(self.current_file_name, self.editor_dock.editor.toPlainText())
+        self._flush_current_buffer()
         if not self._ensure_project_path():
             return
         self.project.write_all_files()
         self.project.save()
         recent_projects.add_recent_project(self.project.path)
         self.project_tree_dock.refresh(self.project)
+        self._update_tab_markers()
         self._update_window_title()
         self._log_console("Проект сохранён.")
 
@@ -517,7 +742,10 @@ class MainWindow(QMainWindow):
         if self.project is None:
             QMessageBox.information(self, "Сохранить как", "Сначала создайте или откройте проект.")
             return
+        if self.current_file_name is None:
+            return
 
+        self._flush_current_buffer()
         name, ok = QInputDialog.getText(
             self, "Сохранить как", "Имя файла (.lua):", text=self.current_file_name or "main.lua"
         )
@@ -529,7 +757,13 @@ class MainWindow(QMainWindow):
             return
         self.project.write_file(self.current_file_name)
         recent_projects.add_recent_project(self.project.path)
+        self._library_tabs.discard(self.current_file_name)
+        if self.current_file_name not in self._open_tabs:
+            self._open_tabs.append(self.current_file_name)
         self.project_tree_dock.refresh(self.project)
+        self._sync_tabs()
+        self._update_tab_markers()
+        self._update_editor_library_style()
         self._update_window_title()
         self._refresh_routing_ui()
 
@@ -570,10 +804,23 @@ class MainWindow(QMainWindow):
         if self.project.path is not None:
             self.project.save()  # метаданные могли измениться — вычищены ссылки на удалённый файл
         self.project_tree_dock.refresh(self.project)
-        if self.current_file_name == filename:
+        was_current = filename == self.current_file_name
+        if filename in self._open_tabs:
+            self._open_tabs.remove(filename)
+        self._library_tabs.discard(filename)
+        if was_current:
+            # Текущий файл удалён из проекта — его буфер больше некуда
+            # сохранять, поэтому сбрасываем current_file_name ДО _open_tab,
+            # иначе тот сохранил бы буфер удалённого файла обратно в память.
             self.current_file_name = None
-            self._set_editor_text("")
-            self._update_window_title()
+            if self._open_tabs:
+                self._open_tab(self._open_tabs[0])
+            else:
+                self._set_editor_text("")
+                self._sync_tabs()
+                self._update_window_title()
+        else:
+            self._sync_tabs()
         self._refresh_routing_ui()
 
     def _update_window_title(self) -> None:
@@ -591,6 +838,14 @@ class MainWindow(QMainWindow):
         и при каждом изменении состава файлов проекта, независимо от того,
         запущена ли симуляция."""
         if self.project is None or self.current_file_name is None:
+            self.output_dock.set_available_files([])
+            self.output_dock.set_broadcast_state("none", [], [])
+            self.input_dock.set_available_files([])
+            self.input_dock.set_receive_state([])
+            return
+
+        # Файл библиотеки не участвует в трансляции каналов проекта.
+        if self.current_file_name in self._library_tabs:
             self.output_dock.set_available_files([])
             self.output_dock.set_broadcast_state("none", [], [])
             self.input_dock.set_available_files([])
@@ -636,6 +891,126 @@ class MainWindow(QMainWindow):
         self.monitor_dock.screen_widget.update_screen(
             simulator.screen.commands, simulator.screen.width, simulator.screen.height
         )
+
+    # ---- библиотеки ----
+    def _save_enabled_libraries(self) -> None:
+        """Сохраняет галочки «Использовать» в настройки (JSON-строка, как
+        недавние проекты, чтобы имена с запятыми не рвали INI-список)."""
+        settings = get_settings()
+        if self._enabled_libraries:
+            settings.setValue(LIBRARIES_ENABLED_SETTING, json.dumps(sorted(self._enabled_libraries)))
+        else:
+            settings.remove(LIBRARIES_ENABLED_SETTING)
+
+    def _refresh_libraries_dock(self) -> None:
+        """Обновляет список библиотек в доке «Библиотеки» и галочки."""
+        self.libraries_dock.show_libraries(libraries.list_libraries(), self._enabled_libraries)
+
+    def _refresh_library_completions_and_highlight(self) -> None:
+        """Собирает имена функций всех включённых библиотек и отдаёт их
+        подсветке (зелёным в файлах проекта) и автонабору редактора."""
+        functions: dict[str, str] = {}
+        for name in sorted(self._enabled_libraries):
+            try:
+                functions.update(libraries.parse_functions(libraries.read_library(name)))
+            except (OSError, ValueError):
+                continue
+        names = sorted(functions)
+        self.editor_dock.highlighter.set_library_functions(names)
+        self.editor_dock.editor.set_library_functions(names)
+
+    def _mark_project_file_dirty(self) -> None:
+        """Помечает текущий файл проекта «не сохранён» — после вставки или
+        удаления блока библиотеки (правка не идёт через textChanged, поэтому
+        помечаем сами)."""
+        if self.project is None or self.current_file_name is None:
+            return
+        if self.current_file_name in self._library_tabs:
+            return
+        if self.current_file_name not in self.project.dirty:
+            self.project.dirty.add(self.current_file_name)
+            self.project_tree_dock.refresh(self.project)
+        self._update_tab_markers()
+
+    def _on_library_use_toggled(self, name: str, enabled: bool) -> None:
+        if enabled:
+            self._enabled_libraries.add(name)
+        else:
+            self._enabled_libraries.discard(name)
+        self._save_enabled_libraries()
+        self._refresh_library_completions_and_highlight()
+        self._log_console(f"Библиотека «{name}» {'используется' if enabled else 'отключена'}.")
+
+    def _on_library_create_requested(self) -> None:
+        name, ok = QInputDialog.getText(self, "Новая библиотека", "Название библиотеки:")
+        if not ok or not name.strip():
+            return
+        try:
+            real = libraries.create_library(name.strip())
+        except ValueError as error:
+            QMessageBox.warning(self, "Новая библиотека", str(error))
+            return
+        self._refresh_libraries_dock()
+        self._open_library(real)
+        self._log_console(f"Библиотека «{real}» создана.")
+
+    def _on_library_open_requested(self, name: str) -> None:
+        self._open_library(name)
+
+    def _on_library_apply_requested(self, name: str) -> None:
+        if self.project is None:
+            QMessageBox.information(self, "Библиотеки", "Сначала создайте или откройте проект.")
+            return
+        if self.current_file_name is None or self.current_file_name in self._library_tabs:
+            QMessageBox.information(
+                self, "Библиотеки", "Вставить функции можно только в файл проекта."
+            )
+            return
+        try:
+            functions = libraries.parse_functions(libraries.read_library(name))
+        except (OSError, ValueError) as error:
+            QMessageBox.warning(self, "Библиотеки", str(error))
+            return
+        text = self.editor_dock.editor.toPlainText()
+        used = libraries.functions_used(text, functions)
+        if not used:
+            QMessageBox.information(
+                self,
+                "Библиотеки",
+                f"В текущем файле не используется ни одной функции библиотеки «{name}».",
+            )
+            return
+        self._set_editor_text(libraries.apply_library(text, name, functions, used))
+        self._mark_project_file_dirty()
+        self._log_console(f"Библиотека «{name}» применена: {', '.join(used)}.")
+
+    def _on_library_disable_requested(self, name: str) -> None:
+        if self.project is None or self.current_file_name is None:
+            return
+        if self.current_file_name in self._library_tabs:
+            return
+        text = self.editor_dock.editor.toPlainText()
+        if libraries.applied_block(text, name) is None:
+            QMessageBox.information(
+                self, "Библиотеки", f"Блок библиотеки «{name}» не вставлен в текущий файл."
+            )
+            return
+        self._set_editor_text(libraries.remove_library(text, name))
+        self._mark_project_file_dirty()
+        self._log_console(f"Библиотека «{name}» отключена.")
+
+    def _on_library_delete_requested(self, name: str) -> None:
+        answer = QMessageBox.question(self, "Удалить библиотеку", f"Удалить библиотеку «{name}»?")
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+        if name in self._open_tabs:
+            self._close_editor_tab(name, prompt=False)
+        libraries.delete_library(name)
+        self._enabled_libraries.discard(name)
+        self._save_enabled_libraries()
+        self._refresh_libraries_dock()
+        self._refresh_library_completions_and_highlight()
+        self._log_console(f"Библиотека «{name}» удалена.")
 
     def _on_output_broadcast_targets_changed(self, targets: object) -> None:
         if self.project is None or self.current_file_name is None:
@@ -696,12 +1071,24 @@ class MainWindow(QMainWindow):
         project_tree_dock.fileAddRequested.connect(self._add_file_to_project)
         project_tree_dock.fileRemoveRequested.connect(self._remove_file_from_project)
 
+        libraries_dock = LibrariesDock(self)
+        self.libraries_dock = libraries_dock
+        libraries_dock.libraryUseToggled.connect(self._on_library_use_toggled)
+        libraries_dock.libraryCreateRequested.connect(self._on_library_create_requested)
+        libraries_dock.libraryOpenRequested.connect(self._on_library_open_requested)
+        libraries_dock.libraryApplyRequested.connect(self._on_library_apply_requested)
+        libraries_dock.libraryDisableRequested.connect(self._on_library_disable_requested)
+        libraries_dock.libraryDeleteRequested.connect(self._on_library_delete_requested)
+
         active_theme = load_active_theme()
 
         editor_dock = EditorDock(self)
         self.editor_dock = editor_dock
         editor_dock.highlighter.import_state(active_theme.get("highlighter", {}))
         editor_dock.editor.textChanged.connect(self._on_editor_text_changed)
+        editor_dock.tabs.currentChanged.connect(self._on_editor_tab_changed)
+        editor_dock.tabs.tabCloseRequested.connect(self._on_editor_tab_close_requested)
+        editor_dock.tabs.fileCloseRequested.connect(self._on_editor_tab_middle_clicked)
 
         console_dock = LogDock(self)
         self.console_dock = console_dock
@@ -728,6 +1115,7 @@ class MainWindow(QMainWindow):
         self._arrange_docks_standard()
 
         self._register_dock(project_tree_dock)
+        self._register_dock(libraries_dock)
         self._register_dock(editor_dock)
         self._register_dock(console_dock)
         self._register_dock(output_dock)
@@ -741,6 +1129,7 @@ class MainWindow(QMainWindow):
         "Вид → Восстановить стандартное расположение" — восстанавливает доки после
         перетаскивания, откола во всплывающее окно или скрытия."""
         project_tree_dock = self.project_tree_dock
+        libraries_dock = self.libraries_dock
         editor_dock = self.editor_dock
         console_dock = self.console_dock
         output_dock = self.output_dock
@@ -748,7 +1137,16 @@ class MainWindow(QMainWindow):
         monitor_dock = self.monitor_dock
         connections_dock = self.connections_dock
 
-        docks = (project_tree_dock, editor_dock, console_dock, output_dock, input_dock, monitor_dock, connections_dock)
+        docks = (
+            project_tree_dock,
+            libraries_dock,
+            editor_dock,
+            console_dock,
+            output_dock,
+            input_dock,
+            monitor_dock,
+            connections_dock,
+        )
 
         # Снимаем флаг плавающего окна, пока док ещё привязан к прежнему месту —
         # setFloating(False) на уже отсоединённом доке (после removeDockWidget)
@@ -787,6 +1185,10 @@ class MainWindow(QMainWindow):
         self.tabifyDockWidget(monitor_dock, connections_dock)
         output_dock.raise_()
         monitor_dock.raise_()
+
+        # «Библиотеки» — вкладка под «Деревом проекта» на левой панели.
+        self.tabifyDockWidget(project_tree_dock, libraries_dock)
+        project_tree_dock.raise_()
 
         self.resizeDocks([project_tree_dock, editor_dock, output_dock], [1, 3, 3], Qt.Orientation.Horizontal)
         self.resizeDocks([editor_dock, console_dock], [1, 1], Qt.Orientation.Vertical)
