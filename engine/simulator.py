@@ -1,7 +1,8 @@
 from collections.abc import Callable
 
 from engine.lua_runtime import LuaError, LuaRuntime
-from engine.stormworks_api import SCREEN_HEIGHT, SCREEN_WIDTH, ChannelBank, InputAPI, OutputAPI, PropertyAPI, ScreenAPI
+from engine.map_terrain import MapTerrain, WORLD_SIZE
+from engine.stormworks_api import SCREEN_HEIGHT, SCREEN_WIDTH, ChannelBank, InputAPI, MapAPI, OutputAPI, PropertyAPI, ScreenAPI
 
 
 class Simulator:
@@ -21,7 +22,9 @@ class Simulator:
         self.input_bank = ChannelBank()
         self.output_bank = ChannelBank()
         self.properties: dict[str, object] = {}
-        self.screen = ScreenAPI(screen_width, screen_height)
+        self.map_terrain = MapTerrain(WORLD_SIZE, WORLD_SIZE)
+        self.screen = ScreenAPI(screen_width, screen_height, map_terrain=self.map_terrain)
+        self.map = MapAPI()
 
         self._runtime = LuaRuntime(on_print=on_print)
         self._loaded = False
@@ -40,6 +43,7 @@ class Simulator:
         g["output"] = OutputAPI(self.output_bank)
         g["property"] = PropertyAPI(self.properties)
         g["screen"] = self.screen
+        g["map"] = self.map
 
         try:
             self._runtime.execute(source)

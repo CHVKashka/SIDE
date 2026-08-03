@@ -13,7 +13,7 @@
 from dataclasses import dataclass
 
 from engine.lua_runtime import LuaRuntime
-from engine.stormworks_api import InputAPI, OutputAPI, PropertyAPI, ScreenAPI
+from engine.stormworks_api import InputAPI, MapAPI, OutputAPI, PropertyAPI, ScreenAPI
 from src.ui.lua_syntax_highlighter import LUA_KEYWORDS
 
 KIND_KEYWORD = "keyword"
@@ -49,7 +49,7 @@ STDLIB_TOP_LEVEL = (
     "type", "pcall", "xpcall", "error", "assert", "setmetatable", "getmetatable",
 )
 
-STORMWORKS_API_TABLES = ("input", "output", "property", "screen")
+STORMWORKS_API_TABLES = ("input", "output", "property", "screen", "map")
 
 
 def _public_api_methods(cls: type) -> list[str]:
@@ -78,6 +78,7 @@ _RAW_MEMBER_COMPLETIONS: dict[str, list[str]] = {
     "output": _public_api_methods(OutputAPI),
     "property": _public_api_methods(PropertyAPI),
     "screen": _public_api_methods(ScreenAPI),
+    "map": _public_api_methods(MapAPI),
 }
 
 # Члены таблиц (math.floor, screen.drawText и т.д.) — всегда функции.

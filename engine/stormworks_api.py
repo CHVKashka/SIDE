@@ -2,6 +2,15 @@ CHANNEL_COUNT = 32
 SCREEN_WIDTH = 96
 SCREEN_HEIGHT = 96
 
+# Параметры карты из официальной справки Stormworks: screen.drawMap(x, y, zoom),
+# zoom от 0.1 (100 м по ширине экрана) до 50 (50 км).
+MAP_ZOOM_MIN = 0.1
+MAP_ZOOM_MAX = 50.0
+MAP_WORLD_SCALE = 1000.0  # zoom 1.0 показывает 1 км по ширине экрана
+
+# Имена цветов карты, переопределяемых screen.setMapColor*.
+MAP_COLOR_NAMES = ("ocean", "shallows", "land", "grass", "sand", "snow", "rock", "gravel")
+
 
 class ChannelBank:
     """Хранилище булевых и числовых каналов (1..32, как в Stormworks)."""
@@ -75,14 +84,39 @@ class PropertyAPI:
         return str(self._properties.get(name, ""))
 
 
+class MapAPI:
+    """Lua-таблица `map` — конвертация мировых координат в пиксели экрана и обратно.
+
+    Формулы повторяют то, как реальный Stormworks рисует карту: по ширине экрана
+    помещается `zoom * 1000` метров, карта центрирована на (mapX, mapY);
+    пиксельная ось Y направлена вниз, мировая — вверх (поэтому минус в `pixelY`).
+    """
+
+    def mapToScreen(self, mapX, mapY, zoom, screenW, screenH, worldX, worldY):
+        """pixelX, pixelY = map.mapToScreen(...) — мировая координата в пиксель."""
+        scale = MAP_WORLD_SCALE * zoom
+        pixelX = screenW / 2 + (worldX - mapX) * screenW / scale
+        pixelY = screenH / 2 - (worldY - mapY) * screenH / scale
+        return pixelX, pixelY
+
+    def screenToMap(self, mapX, mapY, zoom, screenW, screenH, pixelX, pixelY):
+        """worldX, worldY = map.screenToMap(...) — пиксель в мировую координату."""
+        scale = MAP_WORLD_SCALE * zoom
+        worldX = mapX + (pixelX - screenW / 2) * scale / screenW
+        worldY = mapY - (pixelY - screenH / 2) * scale / screenH
+        return worldX, worldY
+
+
 class ScreenAPI:
     """Lua-таблица `screen`. Команды рисования копят за тик и рендерятся в MonitorDock."""
 
-    def __init__(self, width: int = SCREEN_WIDTH, height: int = SCREEN_HEIGHT):
+    def __init__(self, width: int = SCREEN_WIDTH, height: int = SCREEN_HEIGHT, map_terrain=None):
         self.width = width
         self.height = height
         self.commands: list[tuple] = []
         self._color = (255, 255, 255, 255)
+        self._map_terrain = map_terrain
+        self._map_colors: dict[str, tuple[int, int, int, int]] = {}
 
     def clear_commands(self) -> None:
         self.commands = []
@@ -122,3 +156,35 @@ class ScreenAPI:
 
     def drawTriangleF(self, x1: float, y1: float, x2: float, y2: float, x3: float, y3: float) -> None:
         self.commands.append(("triangle", float(x1), float(y1), float(x2), float(y2), float(x3), float(y3), self._color, True))
+
+    def drawMap(self, mapX: float, mapY: float, zoom: float) -> None:
+        """Рисует мировую карту, центрированную на (mapX, mapY), с zoom (0.1..50)."""
+        self.commands.append(("map", float(mapX), float(mapY), float(zoom), dict(self._map_colors), self._map_terrain))
+
+    def setMapColorOcean(self, r: float, g: float, b: float, a: float = 255) -> None:
+        self._set_map_color("ocean", r, g, b, a)
+
+    def setMapColorShallows(self, r: float, g: float, b: float, a: float = 255) -> None:
+        self._set_map_color("shallows", r, g, b, a)
+
+    def setMapColorLand(self, r: float, g: float, b: float, a: float = 255) -> None:
+        self._set_map_color("land", r, g, b, a)
+
+    def setMapColorGrass(self, r: float, g: float, b: float, a: float = 255) -> None:
+        self._set_map_color("grass", r, g, b, a)
+
+    def setMapColorSand(self, r: float, g: float, b: float, a: float = 255) -> None:
+        self._set_map_color("sand", r, g, b, a)
+
+    def setMapColorSnow(self, r: float, g: float, b: float, a: float = 255) -> None:
+        self._set_map_color("snow", r, g, b, a)
+
+    def setMapColorRock(self, r: float, g: float, b: float, a: float = 255) -> None:
+        self._set_map_color("rock", r, g, b, a)
+
+    def setMapColorGravel(self, r: float, g: float, b: float, a: float = 255) -> None:
+        self._set_map_color("gravel", r, g, b, a)
+
+    def _set_map_color(self, name: str, r: float, g: float, b: float, a: float = 255) -> None:
+        if name in MAP_COLOR_NAMES:
+            self._map_colors[name] = (int(r), int(g), int(b), int(a))

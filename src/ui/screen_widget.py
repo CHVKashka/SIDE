@@ -1,8 +1,14 @@
 from PyQt6.QtCore import QPointF, QRectF, Qt, pyqtSignal
-from PyQt6.QtGui import QColor, QPainter, QPen, QPolygonF
+from PyQt6.QtGui import QColor, QImage, QPainter, QPen, QPolygonF
 from PyQt6.QtWidgets import QWidget
 
+from engine.stormworks_api import MAP_WORLD_SCALE
+
 BORDER_COLOR = QColor("red")
+
+# Отрисовка карты ограничена по числу сэмплов террейна: на больших мониторах
+# карта рендерится в уменьшенной сетке и растягивается без заметной потери.
+MAP_MAX_SAMPLE_PIXELS = 256 * 256
 
 
 class ScreenWidget(QWidget):
@@ -96,6 +102,10 @@ class ScreenWidget(QWidget):
         if kind == "clear":
             color = command[1]
             painter.fillRect(painter.clipBoundingRect(), QColor(*color))
+        elif kind == "map":
+            _, map_x, map_y, zoom, colors, terrain = command
+            if terrain is not None:
+                _paint_map(painter, map_x, map_y, zoom, colors, terrain)
         elif kind == "text":
             _, x, y, text, color = command
             painter.setPen(QColor(*color))
@@ -133,3 +143,36 @@ class ScreenWidget(QWidget):
             else:
                 painter.setPen(QColor(*color))
                 painter.drawPolygon(polygon)
+
+
+def _paint_map(painter: QPainter, map_x: float, map_y: float, zoom: float,
+               colors: dict | None, terrain) -> None:
+    """Рисует мировую карту на весь экран: сэмплит террейн в мировой системе
+    координат и закрашивает пиксели цветами зон (с учётом screen.setMapColor*)."""
+    import math
+
+    rect = painter.clipBoundingRect()
+    w, h = int(round(rect.width())), int(round(rect.height()))
+    if w <= 0 or h <= 0:
+        return
+
+    step = max(1, math.ceil((w * h / MAP_MAX_SAMPLE_PIXELS) ** 0.5))
+    sw, sh = w // step, h // step
+    if sw < 1 or sh < 1:
+        return
+
+    # По ширине экрана помещается zoom * MAP_WORLD_SCALE метров, вертикаль — то же
+    # расстояние, сжатое в высоту экрана (как в Stormworks на нес квадратных мониторах).
+    world_span = MAP_WORLD_SCALE * zoom
+    half_w, half_h = w / 2, h / 2
+    step_half = step / 2
+
+    image = QImage(sw, sh, QImage.Format.Format_RGB32)
+    for py in range(sh):
+        world_y = map_y + (half_h - (py * step + step_half)) * world_span / h
+        for px in range(sw):
+            world_x = map_x + (px * step + step_half - half_w) * world_span / w
+            r, g, b = terrain.color_at(world_x, world_y, colors)
+            image.setPixel(px, py, (r << 16) | (g << 8) | b)
+
+    painter.drawImage(rect, image)

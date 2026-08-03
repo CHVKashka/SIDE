@@ -28,6 +28,14 @@ TABLE_ASSIGN_PATTERN = re.compile(r"\b([A-Za-z_]\w*)\s*=\s*\{")
 ASSIGN_PATTERN = re.compile(r"\b([A-Za-z_]\w*)\s*=(?!=)")
 PARAMETER_LIST_PATTERN = re.compile(r"function\s*[\w:.]*\s*\(([^)]*)\)")
 
+# Паттерны для вывода членов таблиц при написании `имя.`/`имя:` — помимо
+# встроенных таблиц (math/string/table/input/...), члены угадываются по
+# объявлениям в самом документе: табличные литералы, методы, поля, псевдонимы.
+TABLE_DEF_PATTERN = re.compile(r"\b([A-Za-z_]\w*)\s*=\s*\{")
+MEMBER_FUNCTION_PATTERN = re.compile(r"\bfunction\s+([A-Za-z_]\w*)[.:]([A-Za-z_]\w*)\s*\(")
+MEMBER_ASSIGN_PATTERN = re.compile(r"\b([A-Za-z_]\w*)[.:]([A-Za-z_]\w*)\s*=")
+ALIAS_PATTERN = re.compile(r"\b(?:local\s+)?([A-Za-z_]\w*)\s*=\s*([A-Za-z_]\w*)\s*$", re.MULTILINE)
+
 
 class LineNumberArea(QWidget):
     """Гуттер с номерами строк. Цвета настраиваются через QSS (`qproperty-*`),
@@ -257,11 +265,12 @@ class CodeEditor(QPlainTextEdit):
         return block_text[start:pos]
 
     def _member_context(self, prefix_length: int) -> str | None:
-        """Если перед текущим словом стоит `имя.` — возвращает `имя`, чтобы
-        предложить члены конкретной таблицы (`math.` → функции math)."""
+        """Если перед текущим словом стоит `имя.` или `имя:` — возвращает `имя`,
+        чтобы предложить члены конкретной таблицы (`math.` → функции math,
+        `input:` → методы input)."""
         block_text = self.textCursor().block().text()
         dot_pos = self.textCursor().positionInBlock() - prefix_length - 1
-        if dot_pos < 0 or block_text[dot_pos] != ".":
+        if dot_pos < 0 or block_text[dot_pos] not in (".", ":"):
             return None
         end = dot_pos
         start = end
@@ -311,7 +320,7 @@ class CodeEditor(QPlainTextEdit):
 
     def _completion_items(self, member_of: str | None) -> list[CompletionItem]:
         if member_of is not None:
-            return MEMBER_COMPLETIONS.get(member_of, [])
+            return self._member_completions_for(member_of)
 
         items = {
             name: CompletionItem(name, kind)
@@ -320,6 +329,269 @@ class CodeEditor(QPlainTextEdit):
         for static_item in STATIC_COMPLETIONS:
             items[static_item.name] = static_item
         return list(items.values())
+
+    # ---- члены таблиц при вводе `имя.`/`имя:` ----
+    def _member_completions_for(self, obj: str) -> list[CompletionItem]:
+        """Варианты для `obj.`/`obj:`: встроенные таблицы (math/string/table/
+        input/output/property/screen), затем таблицы, объявленные в документе
+        (`T = { ... }`, `function T.m() end`, `T.x = v`), с учётом псевдонимов
+        (`local m = math` — члены math) и вложенных таблиц (`T.sub.x`)."""
+        known = MEMBER_COMPLETIONS.get(obj)
+        if known is not None:
+            return list(known)
+
+        text = self._strip_comments_and_strings(self.toPlainText())
+        tables = self._document_tables(text)
+        aliases = self._document_aliases(text)
+
+        resolved = obj
+        seen: set[str] = set()
+        while resolved in aliases and resolved not in seen:
+            seen.add(resolved)
+            resolved = aliases[resolved]
+
+        if resolved != obj:
+            known = MEMBER_COMPLETIONS.get(resolved)
+            if known is not None:
+                return list(known)
+
+        members = tables.get(resolved)
+        if members is None and "." in resolved:
+            # `T.sub` зарегистрирован в документе как таблица по имени `sub`
+            # (см. `_scan_table_literal` с путём) — пробуем последний сегмент.
+            members = tables.get(resolved.rsplit(".", 1)[-1])
+        if members is None:
+            return []
+        return [CompletionItem(name, kind) for name, kind in members.items()]
+
+    def _document_tables(self, text: str) -> dict[str, dict[str, str]]:
+        """Таблицы, объявленные в документе: имя -> {член: категория}.
+        Источники: литерал `Name = { ... }` (включая вложенные), методы
+        `function Name.m()`/`function Name:m()` и поля `Name.x = value`."""
+        tables: dict[str, dict[str, str]] = {}
+
+        def add(table: str, member: str, kind: str) -> None:
+            members = tables.setdefault(table, {})
+            if members.get(member) != KIND_FUNCTION:
+                members[member] = kind
+
+        for match in TABLE_DEF_PATTERN.finditer(text):
+            table = match.group(1)
+            end = self._table_literal_end(text, match.end() - 1)
+            self._scan_table_literal(table, text[match.end():end], tables)
+
+        for match in MEMBER_FUNCTION_PATTERN.finditer(text):
+            add(match.group(1), match.group(2), KIND_FUNCTION)
+
+        for match in MEMBER_ASSIGN_PATTERN.finditer(text):
+            kind = KIND_FUNCTION if re.match(r"\s*function\b", text[match.end():]) else KIND_VARIABLE
+            add(match.group(1), match.group(2), kind)
+
+        return tables
+
+    def _document_aliases(self, text: str) -> dict[str, str]:
+        """Псевдонимы таблиц: `local m = math`, `t = SomeTable` → {имя: цель}."""
+        aliases: dict[str, str] = {}
+        for match in ALIAS_PATTERN.finditer(text):
+            name, target = match.group(1), match.group(2)
+            if name != target:
+                aliases.setdefault(name, target)
+        return aliases
+
+    def _scan_table_literal(
+        self, table: str, literal: str, tables: dict[str, dict[str, str]]
+    ) -> None:
+        """Разбирает тело табличного литерала `{ ... }` по полям верхнего
+        уровня: `key = value` (включая `["key"]`/`['key']`), методы
+        `key = function() end` и вложенные литералы `key = { ... }` —
+        вложенные таблицы регистрируются по пути `родитель.ключ`."""
+        def add(member: str, kind: str) -> None:
+            members = tables.setdefault(table, {})
+            if members.get(member) != KIND_FUNCTION:
+                members[member] = kind
+
+        i, n = 0, len(literal)
+        while i < n:
+            ch = literal[i]
+            if ch in " \t\r\n,":
+                i += 1
+                continue
+
+            if ch == "[":
+                j = i + 1
+                if j < n and literal[j] in "\"'":
+                    quote = literal[j]
+                    k = j + 1
+                    while k < n and literal[k] != quote:
+                        k += 1
+                    if k + 1 < n and literal[k + 1] == "]":
+                        key = literal[j + 1:k]
+                        i = k + 2
+                    else:
+                        i += 1
+                        continue
+                else:
+                    i += 1
+                    continue
+            elif ch.isalpha() or ch == "_":
+                j = i
+                while j < n and (literal[j].isalnum() or literal[j] == "_"):
+                    j += 1
+                key = literal[i:j]
+                i = j
+            else:
+                i += 1
+                continue
+
+            j = i
+            while j < n and literal[j] in " \t\r\n":
+                j += 1
+            if j >= n or literal[j] != "=":
+                continue
+            i = j + 1
+
+            j = i
+            while j < n and literal[j] in " \t\r\n":
+                j += 1
+            if j >= n:
+                continue
+
+            if literal.startswith("function", j):
+                add(key, KIND_FUNCTION)
+                end_pos = self._find_function_end(literal, j)
+                i = end_pos if end_pos is not None else n
+            elif literal[j] == "{":
+                add(key, KIND_CLASS)
+                end_pos = self._table_literal_end(literal, j)
+                self._scan_table_literal(f"{table}.{key}", literal[j + 1:end_pos], tables)
+                i = end_pos + 1
+            else:
+                add(key, KIND_VARIABLE)
+                i = self._skip_expr(literal, j)
+
+    @staticmethod
+    def _table_literal_end(text: str, brace_index: int) -> int:
+        """Индекс закрывающей `}` для открывающей по `brace_index` — с учётом
+        вложенных `{ }` и строк."""
+        depth = 0
+        in_string = None
+        i = brace_index
+        n = len(text)
+        while i < n:
+            ch = text[i]
+            if in_string is not None:
+                if ch == "\\":
+                    i += 2
+                    continue
+                if ch == in_string:
+                    in_string = None
+            elif ch in "\"'":
+                in_string = ch
+            elif ch == "{":
+                depth += 1
+            elif ch == "}":
+                depth -= 1
+                if depth == 0:
+                    return i
+            i += 1
+        return n
+
+    @staticmethod
+    def _skip_expr(text: str, start: int) -> int:
+        """Пропускает выражение-значение поля таблицы до следующей запятой
+        верхнего уровня (с учётом строк и вложенных `{ }`)."""
+        depth = 0
+        in_string = None
+        i = start
+        n = len(text)
+        while i < n:
+            ch = text[i]
+            if in_string is not None:
+                if ch == "\\":
+                    i += 2
+                    continue
+                if ch == in_string:
+                    in_string = None
+            elif ch in "\"'":
+                in_string = ch
+            elif ch == "{":
+                depth += 1
+            elif ch == "}":
+                depth -= 1
+                if depth < 0:
+                    return i + 1
+            elif ch == "," and depth == 0:
+                return i + 1
+            i += 1
+        return n
+
+    @staticmethod
+    def _find_function_end(text: str, start: int) -> int | None:
+        """Индекс за закрывающим `end` анонимной `function`, начинающейся на
+        `start`, — с учётом вложенных `function ... end`."""
+        depth = 0
+        i = start
+        n = len(text)
+        while i < n:
+            if text.startswith("function", i) and not (
+                i > 0 and (text[i - 1].isalnum() or text[i - 1] == "_")
+            ):
+                depth += 1
+                i += 8
+                continue
+            if text.startswith("end", i) and not (
+                i > 0 and (text[i - 1].isalnum() or text[i - 1] == "_")
+            ):
+                depth -= 1
+                if depth == 0:
+                    return i + 3
+                i += 3
+                continue
+            i += 1
+        return None
+
+    @staticmethod
+    def _strip_comments_and_strings(text: str) -> str:
+        """Возвращает текст без комментариев (`--` и `--[[ ... ]]`) и с
+        пустыми телами строк — чтобы объявления таблиц/псевдонимов не находились
+        внутри комментариев и строк."""
+        result: list[str] = []
+        i, n = 0, len(text)
+        while i < n:
+            ch = text[i]
+            if ch == "-" and i + 1 < n and text[i + 1] == "-":
+                if i + 2 < n and text[i + 2] == "[":
+                    level = 0
+                    k = i + 3
+                    while k < n and text[k] == "=":
+                        level += 1
+                        k += 1
+                    close = "]" + "=" * level + "]"
+                    idx = text.find(close, k)
+                    i = n if idx == -1 else idx + len(close)
+                else:
+                    nl = text.find("\n", i)
+                    i = n if nl == -1 else nl + 1
+                continue
+            if ch in "\"'":
+                quote = ch
+                result.append(ch)
+                i += 1
+                while i < n:
+                    if text[i] == "\\" and i + 1 < n:
+                        result.append("  ")
+                        i += 2
+                        continue
+                    if text[i] == quote:
+                        result.append(ch)
+                        i += 1
+                        break
+                    result.append(" ")
+                    i += 1
+                continue
+            result.append(ch)
+            i += 1
+        return "".join(result)
 
     def _update_completer(self, force: bool) -> None:
         prefix = self._completion_prefix()
@@ -335,7 +607,10 @@ class CodeEditor(QPlainTextEdit):
             key=lambda item: item.name.lower(),
         )
 
-        if not force and len(prefix) < MIN_COMPLETION_PREFIX_LENGTH:
+        # В контексте члена таблицы (`math.`) попап показывается и при пустом
+        # префиксе — сразу после точки/двоеточия. Порог длины префикса
+        # действует только на обычное автодополнение без члена.
+        if member_of is None and not force and len(prefix) < MIN_COMPLETION_PREFIX_LENGTH:
             self._completer.popup().hide()
             return
 

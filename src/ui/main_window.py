@@ -1,3 +1,4 @@
+import time
 from pathlib import Path
 
 from PyQt6.QtCore import Qt, QTimer
@@ -6,6 +7,7 @@ from PyQt6.QtWidgets import (
     QApplication,
     QFileDialog,
     QInputDialog,
+    QLabel,
     QMainWindow,
     QMenu,
     QMessageBox,
@@ -40,7 +42,11 @@ ICON_STOP = ICONS_DIR / "stop_24dp_E3E3E3_FILL0_wght400_GRAD0_opsz24.svg"
 ICON_PAUSE = ICONS_DIR / "pause_24dp_E3E3E3_FILL0_wght400_GRAD0_opsz24.svg"
 ICON_RESUME = ICONS_DIR / "resume_24dp_E3E3E3_FILL0_wght400_GRAD0_opsz24.svg"
 
-SIMULATION_TICK_MS = 16
+# Скорость симуляции ограничена сверху частотой логики реального Stormworks
+# (60 Гц). Интервал таймера — округление 1000/60 вверх, чтобы даже номинально
+# не превышать 60 тик/с.
+SIMULATION_TICKS_PER_SECOND = 60
+SIMULATION_TICK_MS = -(-1000 // SIMULATION_TICKS_PER_SECOND)  # 17 мс
 
 
 def _icon(path: Path) -> QIcon:
@@ -186,6 +192,12 @@ class MainWindow(QMainWindow):
         dialog.exec()
 
     def _setup_run_controls(self) -> None:
+        # Слева от кнопки запуска — текущая скорость исполнения скрипта
+        # (фактически замеренное число тиков в секунду).
+        self.speed_label = QLabel("Скорость: —", self.toolbar)
+        self.speed_label.setToolTip(f"Скорость исполнения скрипта (максимум {SIMULATION_TICKS_PER_SECOND} тик/с)")
+        self.toolbar.addWidget(self.speed_label)
+
         self.run_button = QToolButton(self.toolbar)
         self.run_button.setObjectName("runButton")
         self.run_button.setIcon(_icon(ICON_PLAY))
@@ -209,6 +221,8 @@ class MainWindow(QMainWindow):
         self._sim_timer = QTimer(self)
         self._sim_timer.setInterval(SIMULATION_TICK_MS)
         self._sim_timer.timeout.connect(self._simulation_tick)
+        self._tick_window_start = 0.0
+        self._tick_window_count = 0
 
     def _on_run_toggled(self, checked: bool) -> None:
         self.run_button.setIcon(_icon(ICON_STOP if checked else ICON_PLAY))
@@ -258,6 +272,9 @@ class MainWindow(QMainWindow):
         self._network = network
         self.pause_button.setEnabled(True)
         self.pause_button.setChecked(False)
+        self._tick_window_start = time.monotonic()
+        self._tick_window_count = 0
+        self.speed_label.setText("Скорость: 0 тик/с")
         self._sim_timer.start()
         self._log_console("Симуляция запущена.")
 
@@ -266,6 +283,7 @@ class MainWindow(QMainWindow):
         self._network = None
         self.pause_button.setEnabled(False)
         self.pause_button.setChecked(False)
+        self.speed_label.setText("Скорость: —")
         self._log_console("Симуляция остановлена.")
 
     def _simulation_tick(self) -> None:
@@ -288,6 +306,20 @@ class MainWindow(QMainWindow):
             self.monitor_dock.screen_widget.update_screen(
                 current_sim.screen.commands, current_sim.screen.width, current_sim.screen.height
             )
+
+        self._update_speed_label()
+
+    def _update_speed_label(self) -> None:
+        """Раз в полсекунды пересчитывает измеренную скорость исполнения
+        (тик/с) и показывает её в тулбаре, не превышая заявленного максимума."""
+        self._tick_window_count += 1
+        elapsed = time.monotonic() - self._tick_window_start
+        if elapsed < 0.5:
+            return
+        ticks_per_second = min(self._tick_window_count / elapsed, SIMULATION_TICKS_PER_SECOND)
+        self._tick_window_count = 0
+        self._tick_window_start = time.monotonic()
+        self.speed_label.setText(f"Скорость: {ticks_per_second:.0f} тик/с")
 
     def _log_console(self, message: str) -> None:
         self.console_dock.append_message(message)
