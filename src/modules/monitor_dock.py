@@ -1,11 +1,11 @@
 from PyQt6.QtCore import Qt
-from PyQt6.QtWidgets import QLabel
 
 from src.ui.base_dock_widget import BaseDockWidget
+from src.ui.screen_widget import ScreenWidget
 
 
 class MonitorDock(BaseDockWidget):
-    """Заглушка док-окна мониторинга (будет наполнено функционалом позже)."""
+    """Док-окно монитора — превью экрана Stormworks-микроконтроллера (`screen.*`)."""
 
     DEFAULT_AREA = Qt.DockWidgetArea.RightDockWidgetArea
 
@@ -13,6 +13,5 @@ class MonitorDock(BaseDockWidget):
         super().__init__("Монитор", parent)
 
     def _setup_ui(self) -> None:
-        label = QLabel("Монитор (заглушка)", self.content)
-        label.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.content_layout.addWidget(label)
+        self.screen_widget = ScreenWidget(self.content)
+        self.content_layout.addWidget(self.screen_widget)

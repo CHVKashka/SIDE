@@ -266,6 +266,22 @@ QTreeWidget::item:selected, QListWidget::item:selected {
     color: #ffffff;
 }
 
+QTableWidget {
+    background: $deep_bg;
+    color: $text_primary;
+    border: 1px solid $border;
+    gridline-color: $border;
+    selection-background-color: $accent;
+    selection-color: #ffffff;
+}
+
+QHeaderView::section {
+    background: $surface_bg;
+    color: $text_primary;
+    border: 1px solid $border;
+    padding: 4px;
+}
+
 /* ---- Индивидуальные настройки текстовых полей по модулям ---- */
 #EditorDock_editor {
     background: $editor_bg;
@@ -273,6 +289,20 @@ QTreeWidget::item:selected, QListWidget::item:selected {
     font-family: Consolas, "Courier New", monospace;
     font-size: 11pt;
     border: 1px solid $border;
+}
+
+#InputDock_table {
+    background: $input_bg;
+    color: $input_text;
+    border: 1px solid $border;
+    gridline-color: $border;
+}
+
+#OutputDock_table {
+    background: $output_bg;
+    color: $output_text;
+    border: 1px solid $output_border;
+    gridline-color: $output_border;
 }
 
 /* ---- Гуттер (нумерация строк) редактора кода ---- */

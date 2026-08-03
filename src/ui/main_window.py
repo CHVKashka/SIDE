@@ -1,4 +1,4 @@
-from PyQt6.QtCore import Qt
+from PyQt6.QtCore import Qt, QTimer
 from PyQt6.QtWidgets import (
     QApplication,
     QMainWindow,
@@ -9,6 +9,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from engine.simulator import Simulator
 from src.modules.editor_dock import EditorDock
 from src.modules.input_dock import InputDock
 from src.modules.log_dock import LogDock
@@ -16,6 +17,8 @@ from src.modules.monitor_dock import MonitorDock
 from src.modules.output_dock import OutputDock
 from src.ui.highlight_settings_dialog import HighlightSettingsDialog
 from src.ui.theme_settings_dialog import ThemeSettingsDialog
+
+SIMULATION_TICK_MS = 16
 
 
 class MainWindow(QMainWindow):
@@ -109,21 +112,89 @@ class MainWindow(QMainWindow):
         self.run_button.setObjectName("runButton")
         self.run_button.setText("Запуск")
         self.run_button.setCheckable(True)
+        self.run_button.toggled.connect(self._on_run_toggled)
         self.toolbar.addWidget(self.run_button)
 
         self.pause_button = QToolButton(self.toolbar)
         self.pause_button.setObjectName("pauseButton")
         self.pause_button.setText("Пауза")
         self.pause_button.setCheckable(True)
+        self.pause_button.setEnabled(False)
+        self.pause_button.toggled.connect(self._on_pause_toggled)
         self.toolbar.addWidget(self.pause_button)
+
+        self._simulator: Simulator | None = None
+        self._sim_timer = QTimer(self)
+        self._sim_timer.setInterval(SIMULATION_TICK_MS)
+        self._sim_timer.timeout.connect(self._simulation_tick)
+
+    def _on_run_toggled(self, checked: bool) -> None:
+        if checked:
+            self._start_simulation()
+        else:
+            self._stop_simulation()
+
+    def _on_pause_toggled(self, checked: bool) -> None:
+        if self._simulator is None:
+            return
+        if checked:
+            self._sim_timer.stop()
+        else:
+            self._sim_timer.start()
+
+    def _start_simulation(self) -> None:
+        source = self.editor_dock.editor.toPlainText()
+        simulator = Simulator(on_print=self._log_console, on_error=self._log_console_error)
+        if not simulator.load(source):
+            self.run_button.setChecked(False)
+            return
+
+        self._simulator = simulator
+        self.pause_button.setEnabled(True)
+        self.pause_button.setChecked(False)
+        self._sim_timer.start()
+        self._log_console("Симуляция запущена.")
+
+    def _stop_simulation(self) -> None:
+        self._sim_timer.stop()
+        self._simulator = None
+        self.pause_button.setEnabled(False)
+        self.pause_button.setChecked(False)
+        self._log_console("Симуляция остановлена.")
+
+    def _simulation_tick(self) -> None:
+        simulator = self._simulator
+        if simulator is None:
+            return
+
+        self.input_dock.apply_to_bank(simulator.input_bank)
+        simulator.tick()
+        if self._simulator is None:
+            return  # выполнение остановилось из-за ошибки в середине тика
+
+        self.output_dock.update_from_bank(simulator.output_bank)
+        self.monitor_dock.screen_widget.update_screen(
+            simulator.screen.commands, simulator.screen.width, simulator.screen.height
+        )
+
+    def _log_console(self, message: str) -> None:
+        self.console_dock.append_message(message)
+
+    def _log_console_error(self, message: str) -> None:
+        self.console_dock.append_message(f"[Ошибка] {message}")
+        self.run_button.setChecked(False)
 
     def _setup_docks(self) -> None:
         editor_dock = EditorDock(self)
         self.editor_dock = editor_dock
         console_dock = LogDock(self)
+        self.console_dock = console_dock
         output_dock = OutputDock(self)
+        self.output_dock = output_dock
         input_dock = InputDock(self)
+        self.input_dock = input_dock
         monitor_dock = MonitorDock(self)
+        self.monitor_dock = monitor_dock
 
         # Левый верх: редактор / левый низ: консоль
         self.addDockWidget(Qt.DockWidgetArea.LeftDockWidgetArea, editor_dock)
