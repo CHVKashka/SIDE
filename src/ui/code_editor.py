@@ -1,9 +1,20 @@
 import re
 
-from PyQt6.QtCore import QRect, QSize, Qt, pyqtProperty
-from PyQt6.QtGui import QColor, QFont, QPainter, QStandardItem, QStandardItemModel, QTextCursor, QTextFormat
-from PyQt6.QtWidgets import QCompleter, QPlainTextEdit, QTextEdit, QWidget
+from PyQt6.QtCore import QRect, QSize, Qt, pyqtProperty, pyqtSignal
+from PyQt6.QtGui import (
+    QColor,
+    QFont,
+    QKeySequence,
+    QPainter,
+    QShortcut,
+    QStandardItem,
+    QStandardItemModel,
+    QTextCursor,
+    QTextFormat,
+)
+from PyQt6.QtWidgets import QCompleter, QHBoxLayout, QLabel, QLineEdit, QPlainTextEdit, QPushButton, QTextEdit, QWidget
 
+from src.ui.app_icons import app_icon
 from src.ui.lua_completion import (
     KIND_CLASS,
     KIND_FUNCTION,
@@ -16,6 +27,10 @@ from src.ui.lua_completion_delegate import KIND_COLUMN_WIDTH, KIND_ROLE, Complet
 
 CURRENT_LINE_BACKGROUND = QColor("#2A2E38")
 
+# Цвета подсветки найденных совпадений при поиске (как в консоли).
+SEARCH_CURRENT_BG = "#2E5395"
+SEARCH_OTHER_BG = "#3A4468"
+
 IDENTIFIER_PATTERN = re.compile(r"[A-Za-z_]\w*")
 MIN_COMPLETION_PREFIX_LENGTH = 1
 
@@ -27,6 +42,11 @@ FUNCTION_DECL_PATTERN = re.compile(r"\bfunction\s+([\w:.]+)\s*\(")
 TABLE_ASSIGN_PATTERN = re.compile(r"\b([A-Za-z_]\w*)\s*=\s*\{")
 ASSIGN_PATTERN = re.compile(r"\b([A-Za-z_]\w*)\s*=(?!=)")
 PARAMETER_LIST_PATTERN = re.compile(r"function\s*[\w:.]*\s*\(([^)]*)\)")
+
+# Строка-объявление функции целиком (`function foo()`, `local function T:m(a)`):
+# после Enter на такой строке редактор ставит `end` ниже курсора.
+FUNCTION_LINE_PATTERN = re.compile(r"^\s*(?:local\s+)?function\s+[\w:.]+\([^)]*\)\s*$")
+OPEN_TO_CLOSE = {"(": ")", "[": "]", "{": "}"}
 
 # Паттерны для вывода членов таблиц при написании `имя.`/`имя:` — помимо
 # встроенных таблиц (math/string/table/input/...), члены угадываются по
@@ -100,6 +120,10 @@ class CodeEditor(QPlainTextEdit):
     MIN_FONT_SIZE = 6
     MAX_FONT_SIZE = 48
 
+    # Излучается при открытии/закрытии строки поиска — чтобы кнопка «Поиск»
+    # в доке оставалась синхронизированной с Ctrl+F.
+    searchVisibilityChanged = pyqtSignal(bool)
+
     def __init__(self, parent: QWidget | None = None):
         super().__init__(parent)
 
@@ -114,6 +138,21 @@ class CodeEditor(QPlainTextEdit):
         self.blockCountChanged.connect(self._update_viewport_margins)
         self.updateRequest.connect(self._update_line_number_area)
         self.cursorPositionChanged.connect(self._highlight_current_line)
+
+        self._search_selections: list[QTextEdit.ExtraSelection] = []
+        self._matches: list[tuple[int, int]] = []
+        self._match_index = -1
+
+        self._build_search_bar()
+        self.textChanged.connect(self._on_text_changed)
+
+        # Ctrl+F открывает поиск: WidgetWithChildrenShortcut — срабатывает и при
+        # фокусе внутри строки поиска.
+        self._search_shortcut = QShortcut(
+            QKeySequence.StandardKey.Find, self,
+            context=Qt.ShortcutContext.WidgetWithChildrenShortcut,
+        )
+        self._search_shortcut.activated.connect(self.show_search)
 
         self._update_viewport_margins()
         self._highlight_current_line()
@@ -160,6 +199,7 @@ class CodeEditor(QPlainTextEdit):
 
     def _update_viewport_margins(self, _block_count: int = 0) -> None:
         self.setViewportMargins(self.line_number_area_width(), 0, 0, 0)
+        self._reposition_search_bar()
 
     def _update_line_number_area(self, rect: QRect, dy: int) -> None:
         if dy:
@@ -173,6 +213,7 @@ class CodeEditor(QPlainTextEdit):
         super().resizeEvent(event)
         area = self.contentsRect()
         self._line_number_area.setGeometry(QRect(area.left(), area.top(), self.line_number_area_width(), area.height()))
+        self._reposition_search_bar()
 
     def paint_line_numbers(self, event) -> None:
         gutter = self._line_number_area
@@ -207,12 +248,192 @@ class CodeEditor(QPlainTextEdit):
 
     # ---- подсветка текущей строки ----
     def _highlight_current_line(self) -> None:
+        self._apply_extra_selections()
+
+    def _apply_extra_selections(self) -> None:
+        """Выставляет подсветку текущей строки вместе с подсветкой совпадений
+        поиска — они не должны затирать друг друга."""
+        self.setExtraSelections([self._current_line_selection()] + self._search_selections)
+
+    def _current_line_selection(self) -> QTextEdit.ExtraSelection:
         selection = QTextEdit.ExtraSelection()
         selection.format.setBackground(CURRENT_LINE_BACKGROUND)
         selection.format.setProperty(QTextFormat.Property.FullWidthSelection, True)
         selection.cursor = self.textCursor()
         selection.cursor.clearSelection()
-        self.setExtraSelections([selection])
+        return selection
+
+    def set_search_selections(self, selections) -> None:
+        """Подсветка найденных совпадений (ставится поверх подсветки текущей
+        строки). Пустой список очищает подсветку поиска."""
+        self._search_selections = list(selections)
+        self._apply_extra_selections()
+
+    # ---- поиск в редакторе ----
+    def search_bar_is_visible(self) -> bool:
+        return self._search_bar.isVisible()
+
+    def _build_search_bar(self) -> None:
+        self._search_bar = QWidget(self)
+        self._search_bar.setObjectName("CodeEditor_search_bar")
+        layout = QHBoxLayout(self._search_bar)
+        layout.setContentsMargins(6, 3, 6, 3)
+        layout.setSpacing(4)
+
+        self.search_edit = QLineEdit(self._search_bar)
+        self.search_edit.setPlaceholderText("Найти в редакторе…")
+        self.search_edit.setClearButtonEnabled(True)
+        self.search_edit.textChanged.connect(self._on_query_changed)
+        self.search_edit.returnPressed.connect(self._go_next)
+        layout.addWidget(self.search_edit, 1)
+
+        self.search_up = QPushButton("▲", self._search_bar)
+        self.search_up.setFixedWidth(32)
+        self.search_up.setToolTip("Предыдущее совпадение")
+        self.search_up.clicked.connect(self._go_prev)
+        layout.addWidget(self.search_up)
+
+        self.search_down = QPushButton("▼", self._search_bar)
+        self.search_down.setFixedWidth(32)
+        self.search_down.setToolTip("Следующее совпадение")
+        self.search_down.clicked.connect(self._go_next)
+        layout.addWidget(self.search_down)
+
+        self.search_count = QLabel("0/0", self._search_bar)
+        self.search_count.setToolTip("Текущее/всего совпадений")
+        layout.addWidget(self.search_count)
+
+        close_button = QPushButton(self._search_bar)
+        close_button.setIcon(app_icon("close"))
+        close_button.setToolTip("Закрыть поиск (Esc)")
+        close_button.clicked.connect(self.close_search)
+        layout.addWidget(close_button)
+
+        self._close_shortcut = QShortcut(
+            QKeySequence(Qt.Key.Key_Escape), self._search_bar,
+            context=Qt.ShortcutContext.WidgetWithChildrenShortcut,
+        )
+        self._close_shortcut.activated.connect(self.close_search)
+
+        self._search_bar.setVisible(False)
+
+    def show_search(self) -> None:
+        self._search_bar.setVisible(True)
+        self._reposition_search_bar()
+        self.search_edit.setFocus()
+        self.search_edit.selectAll()
+        self.searchVisibilityChanged.emit(True)
+
+    def close_search(self) -> None:
+        self._search_bar.setVisible(False)
+        self._clear_search()
+        self.setFocus()
+        self.searchVisibilityChanged.emit(False)
+
+    def toggle_search(self, checked: bool) -> None:
+        if checked:
+            self.show_search()
+        else:
+            self.close_search()
+
+    def _clear_search(self) -> None:
+        self.search_edit.clear()
+        self._matches = []
+        self._match_index = -1
+        self._update_highlights()
+
+    def _on_query_changed(self, _text: str) -> None:
+        self._run_search()
+        if self._matches:
+            self._go_next()
+
+    def _on_text_changed(self) -> None:
+        if not (self._search_bar.isVisible() and self.search_edit.text()):
+            return
+        previous = self._match_index
+        self._run_search()
+        if self._matches:
+            self._match_index = min(max(previous, 0), len(self._matches) - 1)
+            self._update_highlights()
+
+    def _run_search(self) -> None:
+        text = self.search_edit.text()
+        self._matches = []
+        self._match_index = -1
+        if text:
+            document = self.document()
+            position = 0
+            while True:
+                found = document.find(text, position)
+                if found.isNull():
+                    break
+                start = found.selectionStart()
+                end = found.selectionEnd()
+                if end <= position:
+                    break
+                self._matches.append((start, end))
+                position = end
+        self._update_highlights()
+
+    def _go_next(self) -> None:
+        if not self._matches:
+            return
+        self._match_index = (self._match_index + 1) % len(self._matches)
+        self._show_match()
+
+    def _go_prev(self) -> None:
+        if not self._matches:
+            return
+        self._match_index = (self._match_index - 1) % len(self._matches)
+        self._show_match()
+
+    def _show_match(self) -> None:
+        if not (0 <= self._match_index < len(self._matches)):
+            return
+        start, end = self._matches[self._match_index]
+        cursor = self.textCursor()
+        cursor.setPosition(start)
+        cursor.setPosition(end, QTextCursor.MoveMode.KeepAnchor)
+        self.setTextCursor(cursor)
+        self.centerCursor()
+        self._update_highlights()
+
+    def _update_highlights(self) -> None:
+        selections = []
+        for index, (start, end) in enumerate(self._matches):
+            extra = QTextEdit.ExtraSelection()
+            match_cursor = QTextCursor(self.document())
+            match_cursor.setPosition(start)
+            match_cursor.setPosition(end, QTextCursor.MoveMode.KeepAnchor)
+            if index == self._match_index:
+                extra.format.setBackground(QColor(SEARCH_CURRENT_BG))
+                extra.format.setForeground(QColor("#FFFFFF"))
+            else:
+                extra.format.setBackground(QColor(SEARCH_OTHER_BG))
+            extra.cursor = match_cursor
+            selections.append(extra)
+        self.set_search_selections(selections)
+        if self._matches:
+            self.search_count.setText(f"{self._match_index + 1}/{len(self._matches)}")
+        else:
+            self.search_count.setText("0/0")
+
+    def _reposition_search_bar(self) -> None:
+        if self._search_bar is None or not self._search_bar.isVisible():
+            return
+        viewport = self.viewport()
+        width = viewport.width() - 8
+        if width > 420:
+            width = 420
+        width = max(width, 200)
+        height = self._search_bar.sizeHint().height()
+        self._search_bar.setGeometry(
+            viewport.x() + viewport.width() - width - 4,
+            viewport.y() + 4,
+            width,
+            height,
+        )
+        self._search_bar.raise_()
 
     # ---- табуляция / авто-отступ ----
     def keyPressEvent(self, event) -> None:
@@ -265,7 +486,10 @@ class CodeEditor(QPlainTextEdit):
                 self._indent_selection(unindent=True)
                 return
             if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
-                self._insert_new_line_with_indent()
+                self._handle_enter()
+                return
+
+            if self._handle_typed_char(event):
                 return
 
             super().keyPressEvent(event)
@@ -693,6 +917,121 @@ class CodeEditor(QPlainTextEdit):
         current_line = self.textCursor().block().text()
         indent = current_line[: len(current_line) - len(current_line.lstrip(" "))]
         self.insertPlainText("\n" + indent)
+
+    # ---- авто-закрытие скобок/кавычек ----
+    @staticmethod
+    def _char_at(doc, position: int) -> str:
+        if position < 0 or position >= doc.characterCount():
+            return ""
+        return str(doc.characterAt(position))
+
+    def _handle_typed_char(self, event) -> bool:
+        """Обрабатывает автозакрытие при вводе печатного символа.
+        Возвращает True, если символ обработан и обычная вставка не нужна."""
+        if event.modifiers() & (
+            Qt.KeyboardModifier.ControlModifier
+            | Qt.KeyboardModifier.AltModifier
+            | Qt.KeyboardModifier.MetaModifier
+        ):
+            return False
+        text = event.text()
+        if not text or len(text) != 1:
+            return False
+        ch = text[0]
+        if ch in OPEN_TO_CLOSE:
+            self._auto_close_pair(ch)
+            return True
+        if ch in (")", "]", "}"):
+            return self._skip_over_closing(ch)
+        if ch in ("'", '"'):
+            self._auto_close_quote(ch)
+            return True
+        return False
+
+    def _auto_close_pair(self, open_ch: str) -> None:
+        close_ch = OPEN_TO_CLOSE[open_ch]
+        cursor = self.textCursor()
+        self._completer.popup().hide()
+        if cursor.hasSelection():
+            start = cursor.selectionStart()
+            end = cursor.selectionEnd()
+            cursor.beginEditBlock()
+            cursor.setPosition(end)
+            cursor.insertText(close_ch)
+            cursor.setPosition(start)
+            cursor.insertText(open_ch)
+            cursor.setPosition(start + 1)
+            cursor.setPosition(end + 1, QTextCursor.MoveMode.KeepAnchor)
+            cursor.endEditBlock()
+        else:
+            cursor.insertText(open_ch + close_ch)
+            cursor.movePosition(QTextCursor.MoveOperation.Left)
+        self.setTextCursor(cursor)
+
+    def _skip_over_closing(self, close_ch: str) -> bool:
+        """Если курсор стоит прямо перед уже вставленным автозакрытием —
+        не дублировать символ, а перешагнуть через него."""
+        cursor = self.textCursor()
+        if cursor.hasSelection():
+            return False
+        if self._char_at(self.document(), cursor.position()) == close_ch:
+            cursor.movePosition(QTextCursor.MoveOperation.Right)
+            self.setTextCursor(cursor)
+            return True
+        return False
+
+    def _auto_close_quote(self, quote: str) -> None:
+        cursor = self.textCursor()
+        self._completer.popup().hide()
+        if cursor.hasSelection():
+            start = cursor.selectionStart()
+            end = cursor.selectionEnd()
+            cursor.beginEditBlock()
+            cursor.setPosition(end)
+            cursor.insertText(quote)
+            cursor.setPosition(start)
+            cursor.insertText(quote)
+            cursor.setPosition(start + 1)
+            cursor.setPosition(end + 1, QTextCursor.MoveMode.KeepAnchor)
+            cursor.endEditBlock()
+            self.setTextCursor(cursor)
+            return
+        position = cursor.position()
+        doc = self.document()
+        next_char = self._char_at(doc, position)
+        if next_char == quote:
+            # Пользователь печатает закрывающую кавычку сам — просто перешагиваем.
+            cursor.movePosition(QTextCursor.MoveOperation.Right)
+            self.setTextCursor(cursor)
+            return
+        prev_char = self._char_at(doc, position - 1)
+        if prev_char and (prev_char.isalnum() or prev_char == "_"):
+            # После идентификатора кавычка — явное закрытие строки, пара не нужна.
+            cursor.insertText(quote)
+            self.setTextCursor(cursor)
+            return
+        cursor.insertText(quote + quote)
+        cursor.movePosition(QTextCursor.MoveOperation.Left)
+        self.setTextCursor(cursor)
+
+    # ---- Enter: `end` после объявления функции ----
+    def _handle_enter(self) -> None:
+        cursor = self.textCursor()
+        if cursor.hasSelection():
+            self._insert_new_line_with_indent()
+            return
+        line_text = cursor.block().text()
+        indent = line_text[: len(line_text) - len(line_text.lstrip(" "))]
+        if FUNCTION_LINE_PATTERN.match(line_text):
+            cursor.beginEditBlock()
+            cursor.insertText("\n" + indent + " " * self.TAB_WIDTH_SPACES)
+            body_position = cursor.position()
+            cursor.insertText("\n" + indent + "end")
+            cursor.endEditBlock()
+            cursor.setPosition(body_position)
+            self.setTextCursor(cursor)
+        else:
+            self._insert_new_line_with_indent()
 
     # ---- зум ----
     def wheelEvent(self, event) -> None:

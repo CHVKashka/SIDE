@@ -1,5 +1,6 @@
 from string import Template
 
+from src.ui.app_icons import icon_url
 from src.ui.fonts import DEFAULT_CODE_FONT_FAMILY, DEFAULT_UI_FONT_FAMILY
 
 # Отдельно от THEME_FIELDS — это не цвета, а названия шрифтов, редактируются
@@ -61,6 +62,9 @@ THEME_FIELDS: list[tuple[str | None, str]] = [
     (None, "Ввод"),
     ("input_bg", "Фон"),
     ("input_text", "Текст"),
+    ("input_card_bg", "Фон карточек"),
+    ("input_card_border", "Границы карточек"),
+    ("input_signal_active_bg", "Активная кнопка «Сигнал»"),
 
     (None, "Нумерация строк"),
     ("gutter_bg", "Фон"),
@@ -104,6 +108,9 @@ DEFAULT_THEME: dict[str, str] = {
     "output_border": "#323232",
     "input_bg": "#2B2B2B",
     "input_text": "#A9B7C6",
+    "input_card_bg": "#3F4244",
+    "input_card_border": "#56595A",
+    "input_signal_active_bg": "#2E7D4F",
     "gutter_bg": "#313335",
     "gutter_text": "#606366",
     "ui_font_family": DEFAULT_UI_FONT_FAMILY,
@@ -264,6 +271,20 @@ QTabBar::tab:hover {
     background: $hover_bg;
 }
 
+QTabBar::close-button {
+    image: url($close_icon);
+    subcontrol-position: left;
+    subcontrol-origin: padding;
+    width: 16px;
+    height: 16px;
+    margin: 2px;
+}
+
+QTabBar::close-button:hover {
+    background: $hover_bg;
+    border-radius: 3px;
+}
+
 /* ---- Часто используемые виджеты содержимого ---- */
 QPlainTextEdit, QTextEdit, QTreeWidget, QListWidget {
     background: $deep_bg;
@@ -307,18 +328,203 @@ QHeaderView::section {
     border: 1px solid $border;
 }
 
-#InputDock_table {
-    background: $input_bg;
-    color: $input_text;
+#CodeEditor_search_bar {
+    background: $toolbar_bg;
     border: 1px solid $border;
-    gridline-color: $border;
+    border-radius: 4px;
 }
 
-#OutputDock_table {
-    background: $output_bg;
+#EditorDock_char_count {
+    background: transparent;
+    color: $text_primary;
+}
+
+#EditorDock_char_count[overLimit="true"] {
+    color: $console_error_text;
+    font-weight: bold;
+}
+
+/* ---- Ввод: вкладки с карточками источников ---- */
+QScrollArea {
+    background: $input_bg;
+    border: 1px solid $border;
+}
+
+#InputDock_scroll_container {
+    background: $input_bg;
+}
+
+#InputDock_number_card, #InputDock_bool_card {
+    background: $input_card_bg;
+    border: 1px solid $input_card_border;
+    border-radius: 8px;
+}
+
+#InputDock_channel_badge {
+    background: $deep_bg;
+    color: $text_primary;
+    border: 1px solid $input_card_border;
+    border-radius: 6px;
+    font-weight: bold;
+}
+
+#InputDock_value_label {
+    color: $input_text;
+    font-family: "$ui_font_family", "Segoe UI", sans-serif;
+    font-size: 10pt;
+    font-weight: bold;
+    background: transparent;
+}
+
+#InputDock_settings_button {
+    background: $surface_bg;
+    color: $text_primary;
+    border: 1px solid $border;
+    border-radius: 4px;
+    font-size: 12pt;
+}
+
+#InputDock_settings_button:hover {
+    background: $hover_bg;
+    border-color: $accent;
+}
+
+#InputDock_delete_button {
+    background: $run_checked_bg;
+    border: 1px solid $run_checked_border;
+    color: #ffffff;
+    border-radius: 4px;
+    font-size: 12pt;
+}
+
+#InputDock_delete_button:hover {
+    background: $run_checked_hover_bg;
+}
+
+#InputDock_signal_button {
+    background: $surface_bg;
+    color: $text_primary;
+    border: 1px solid $border;
+    border-radius: 6px;
+    font-weight: bold;
+}
+
+#InputDock_signal_button:hover {
+    background: $hover_bg;
+    border-color: $accent;
+}
+
+#InputDock_signal_button[active="true"] {
+    background: $input_signal_active_bg;
+    color: #ffffff;
+    border-color: $input_card_border;
+}
+
+#InputDock_add_button {
+    background: $accent;
+    color: #ffffff;
+    border: 1px solid $accent;
+    border-radius: 4px;
+    font-weight: bold;
+}
+
+#InputDock_add_button:hover {
+    background: $hover_bg;
+    border-color: $accent;
+}
+
+#InputDock_add_button:disabled {
+    background: $surface_bg;
+    color: $text_muted;
+    border: 1px solid $border;
+}
+
+#OutputDock_scroll_container {
+    background: $input_bg;
+}
+
+#OutputDock_number_card, #OutputDock_bool_card {
+    background: $input_card_bg;
+    border: 1px solid $input_card_border;
+    border-radius: 8px;
+}
+
+#OutputDock_channel_name_label {
+    color: $text_muted;
+    background: transparent;
+    font-size: 9pt;
+}
+
+#OutputDock_output_value_label {
     color: $output_text;
-    border: 1px solid $output_border;
-    gridline-color: $output_border;
+    font-family: "$code_font_family", Consolas, "Courier New", monospace;
+    font-size: 10pt;
+    font-weight: bold;
+    background: transparent;
+}
+
+QSlider::groove:horizontal {
+    height: 4px;
+    background: $border;
+    border-radius: 2px;
+}
+
+QSlider::handle:horizontal {
+    width: 14px;
+    height: 14px;
+    background: $accent;
+    border-radius: 7px;
+    margin: -5px 0;
+}
+
+QSlider::handle:horizontal:hover {
+    background: $hover_bg;
+}
+
+QDoubleSpinBox, QKeySequenceEdit {
+    background: $surface_bg;
+    color: $text_primary;
+    border: 1px solid $border;
+    border-radius: 4px;
+    padding: 2px 4px;
+    selection-background-color: $accent;
+    selection-color: #ffffff;
+}
+
+QDoubleSpinBox::up-button, QDoubleSpinBox::down-button {
+    width: 18px;
+    background: $surface_bg;
+    border: 1px solid $border;
+}
+
+QDoubleSpinBox::up-button {
+    subcontrol-origin: border;
+    subcontrol-position: top right;
+    border-left: none;
+    border-bottom: none;
+    border-top-right-radius: 4px;
+}
+
+QDoubleSpinBox::down-button {
+    subcontrol-origin: border;
+    subcontrol-position: bottom right;
+    border-left: none;
+    border-top: none;
+    border-bottom-right-radius: 4px;
+}
+
+QDoubleSpinBox::up-button:hover, QDoubleSpinBox::down-button:hover {
+    background: $hover_bg;
+    border-color: $accent;
+}
+
+QDoubleSpinBox::up-arrow, QDoubleSpinBox::down-arrow {
+    width: 8px;
+    height: 8px;
+}
+
+QDoubleSpinBox:disabled, QKeySequenceEdit:disabled {
+    color: $text_muted;
 }
 
 /* ---- Гуттер (нумерация строк) редактора кода ---- */
@@ -412,4 +618,5 @@ QScrollBar::handle:hover {
 def render_qss(theme: dict[str, str]) -> str:
     """Генерирует QSS из JSON-темы. Отсутствующие ключи подставляются из DEFAULT_THEME."""
     merged = {**DEFAULT_THEME, **theme}
+    merged["close_icon"] = icon_url("close")
     return _QSS_TEMPLATE.safe_substitute(merged)

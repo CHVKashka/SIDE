@@ -1,6 +1,7 @@
 from PyQt6.QtCore import Qt, pyqtSignal
-from PyQt6.QtWidgets import QHBoxLayout, QLabel, QPushButton, QTreeWidget, QTreeWidgetItem
+from PyQt6.QtWidgets import QLabel, QMenu, QTreeWidget, QTreeWidgetItem
 
+from src.ui.app_icons import app_icon
 from src.ui.base_dock_widget import BaseDockWidget
 
 
@@ -8,8 +9,10 @@ class ProjectTreeDock(BaseDockWidget):
     """Док-окно дерева проекта — список `.lua`-файлов открытого проекта.
 
     Двойной клик по файлу эмитит `fileActivated` — `MainWindow` открывает
-    его в редакторе. Кнопки "Добавить"/"Удалить файл" эмитят
-    `fileAddRequested`/`fileRemoveRequested` — фактическое изменение
+    его в редакторе. Все действия вынесены в контекстное меню (ПКМ):
+    «Добавить файл» — новая запись в проект, «Переименовать»/«Удалить» —
+    операции над файлом под курсором. Меню эмитит `fileAddRequested`/
+    `fileRenameRequested`/`fileRemoveRequested` — фактическое изменение
     проекта и его сохранение на диск делает `MainWindow`.
     """
 
@@ -17,6 +20,7 @@ class ProjectTreeDock(BaseDockWidget):
 
     fileActivated = pyqtSignal(str)
     fileAddRequested = pyqtSignal()
+    fileRenameRequested = pyqtSignal(str)
     fileRemoveRequested = pyqtSignal(str)
 
     def __init__(self, parent=None):
@@ -26,22 +30,12 @@ class ProjectTreeDock(BaseDockWidget):
         self.project_label = QLabel("Проект не открыт", self.content)
         self.content_layout.addWidget(self.project_label)
 
-        buttons_row = QHBoxLayout()
-        self.add_button = QPushButton("Добавить файл", self.content)
-        self.add_button.clicked.connect(self.fileAddRequested.emit)
-        buttons_row.addWidget(self.add_button)
-
-        self.remove_button = QPushButton("Удалить файл", self.content)
-        self.remove_button.setEnabled(False)
-        self.remove_button.clicked.connect(self._on_remove_clicked)
-        buttons_row.addWidget(self.remove_button)
-        self.content_layout.addLayout(buttons_row)
-
         self.tree = QTreeWidget(self.content)
         self.tree.setObjectName("ProjectTreeDock_tree")
         self.tree.setHeaderHidden(True)
         self.tree.itemDoubleClicked.connect(self._on_item_double_clicked)
-        self.tree.itemSelectionChanged.connect(self._on_selection_changed)
+        self.tree.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.tree.customContextMenuRequested.connect(self._on_context_menu)
         self.content_layout.addWidget(self.tree)
 
     def show_project(self, project) -> None:
@@ -59,20 +53,25 @@ class ProjectTreeDock(BaseDockWidget):
             item = QTreeWidgetItem([label])
             item.setData(0, Qt.ItemDataRole.UserRole, filename)
             self.tree.addTopLevelItem(item)
-        self.remove_button.setEnabled(False)
 
     def _on_item_double_clicked(self, item: QTreeWidgetItem, _column: int) -> None:
         filename = item.data(0, Qt.ItemDataRole.UserRole)
         if filename:
             self.fileActivated.emit(filename)
 
-    def _on_selection_changed(self) -> None:
-        self.remove_button.setEnabled(bool(self.tree.selectedItems()))
-
-    def _on_remove_clicked(self) -> None:
-        items = self.tree.selectedItems()
-        if not items:
-            return
-        filename = items[0].data(0, Qt.ItemDataRole.UserRole)
+    def _on_context_menu(self, position) -> None:
+        item = self.tree.itemAt(position)
+        filename = item.data(0, Qt.ItemDataRole.UserRole) if item else None
         if filename:
-            self.fileRemoveRequested.emit(filename)
+            self.tree.setCurrentItem(item)
+
+        menu = QMenu(self.tree)
+        add_action = menu.addAction(app_icon("add"), "Добавить файл")
+        add_action.triggered.connect(self.fileAddRequested.emit)
+        if filename:
+            menu.addSeparator()
+            rename_action = menu.addAction("Переименовать")
+            rename_action.triggered.connect(lambda: self.fileRenameRequested.emit(filename))
+            delete_action = menu.addAction(app_icon("delete"), "Удалить")
+            delete_action.triggered.connect(lambda: self.fileRemoveRequested.emit(filename))
+        menu.exec(self.tree.viewport().mapToGlobal(position))

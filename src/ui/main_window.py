@@ -55,6 +55,81 @@ ICON_RESUME = ICONS_DIR / "resume_24dp_E3E3E3_FILL0_wght400_GRAD0_opsz24.svg"
 SIMULATION_TICKS_PER_SECOND = 60
 SIMULATION_TICK_MS = -(-1000 // SIMULATION_TICKS_PER_SECOND)  # 17 мс
 
+# Справочная информация по модулям (докам) для меню «Справка».
+MODULE_HELP = (
+    (
+        "Дерево проекта",
+        "Список `.lua`-файлов открытого проекта. Двойной клик по файлу "
+        "открывает его в редакторе.\n\n"
+        "Все действия — в контекстном меню (ПКМ): «Добавить файл» — новая "
+        "запись в проект, «Переименовать» и «Удалить» — операции над файлом "
+        "под курсором. Точка «•» у имени отмечает несохранённые изменения.",
+    ),
+    (
+        "Библиотеки",
+        "Личные наборы Lua-функций, хранящиеся отдельно от проекта (по одному "
+        "`.lua`-файлу на библиотеку).\n\n"
+        "Галочка «Использовать» включает функции библиотеки в автонабор "
+        "редактора и подсвечивает их зелёным в файлах проекта. «Применить» "
+        "вставляет использованные функции в текущий файл, «Отключить» убирает "
+        "вставленный блок.\n\n"
+        "Действия — в контекстном меню (ПКМ): «Создать», «Открыть», "
+        "«Применить», «Отключить», «Переименовать», «Удалить».",
+    ),
+    (
+        "Редактор",
+        "Редактор Lua-кода с подсветкой синтаксиса и автонабором.\n\n"
+        "Поиск по документу — кнопка «Поиск» или Ctrl+F. Внизу — счётчик "
+        "символов (лимит файла микроконтроллера — 8192).\n\n"
+        "«Сжать» с выбранным режимом минификации создаёт файл «<имя>_minify.lua» "
+        "с сжатым кодом рядом с исходным (исходник не меняется).",
+    ),
+    (
+        "Консоль",
+        "Вывод `print()` и ошибок исполнения скриптов. Ошибки — красным, "
+        "сообщения о паузе — оранжевым.\n\n"
+        "«Лимит строк» ограничивает число хранимых строк, «Автопрокрутка» "
+        "следует за последней строкой. Поиск по содержимому — кнопка «Поиск» "
+        "или Ctrl+F (совпадения подсвечиваются, текущее — ярче).",
+    ),
+    (
+        "Вывод",
+        "Каналы вывода (`output.setBool`/`output.setNumber`) — вкладки "
+        "Number и Boolean с карточками каналов, обновляются симулятором "
+        "каждый тик.\n\n"
+        "Карточка канала появляется, только когда скрипт реально записал "
+        "канал (`output.setNumber`/`output.setBool`), и держит последнее "
+        "значение.\n\n"
+        "«Транслировать выход» направляет каналы в другие файлы проекта: "
+        "«не отправлять», «во все» или в выбранные файлы. Кнопки выбора "
+        "задают номера транслируемых числовых/логических каналов.",
+    ),
+    (
+        "Ввод",
+        "Каналы ввода (`input.getBool`/`input.getNumber`).\n\n"
+        "Вкладки Number и Boolean: дропдаун канала и «Добавить», ниже "
+        "скроллится список карточек источников (точные значения, осцилляция, "
+        "кнопки с хоткеями). Верхняя панель — приём каналов из других файлов "
+        "проекта.",
+    ),
+    (
+        "Монитор",
+        "Превью экрана Stormworks-микроконтроллера (`screen.*`).\n\n"
+        "«Размер» — стандартные блочные размеры игры (1 блок = 32px), "
+        "применяется к следующему запуску симуляции. Масштаб превью — кнопки "
+        "−/100%/+ или Ctrl+колесо; граница разрешения обведена красным.",
+    ),
+    (
+        "Связи файлов",
+        "Граф связей файлов проекта: узлы — lua-файлы, стрелки — реально "
+        "работающие связи трансляции/приёма каналов (когда обе стороны "
+        "согласны). На стрелке — число транслируемых числовых/логических "
+        "каналов.\n\n"
+        "Колесо мыши — зум, перетаскивание левой кнопкой — перемещение "
+        "холста.",
+    ),
+)
+
 
 def _icon(path: Path) -> QIcon:
     return QIcon(str(path))
@@ -131,6 +206,7 @@ class MainWindow(QMainWindow):
 
         self._setup_file_menu()
         self._setup_view_menu()
+        self._setup_help_menu()
 
         # Растягивающийся спейсер отодвигает кнопки запуска в правый край тулбара.
         spacer = QWidget(self.toolbar)
@@ -209,6 +285,23 @@ class MainWindow(QMainWindow):
         view_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         view_button.setMenu(self.view_menu)
         self.toolbar.addWidget(view_button)
+
+    def _setup_help_menu(self) -> None:
+        help_menu = QMenu("Справка", self)
+        for title, text in MODULE_HELP:
+            action = help_menu.addAction(title)
+            action.triggered.connect(
+                lambda _checked=False, t=title, x=text: self._show_module_help(t, x)
+            )
+
+        help_button = QToolButton(self.toolbar)
+        help_button.setText("Справка")
+        help_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        help_button.setMenu(help_menu)
+        self.toolbar.addWidget(help_button)
+
+    def _show_module_help(self, title: str, text: str) -> None:
+        QMessageBox.about(self, f"Справка — {title}", text)
 
     def _open_highlight_settings(self) -> None:
         dialog = HighlightSettingsDialog(self.editor_dock.highlighter, self)
@@ -787,6 +880,30 @@ class MainWindow(QMainWindow):
         self.project_tree_dock.refresh(self.project)
         self._open_file(filename)
 
+    def _on_minify_requested(self, minified: str) -> None:
+        """Кнопка «Сжать» в доке редактора: пишет сжатый код активного файла в
+        отдельный файл «<имя>_minify.lua» и открывает его. Исходный файл не
+        трогается."""
+        if self.project is None or self.current_file_name is None:
+            return
+        if self.current_file_name in self._library_tabs:
+            self._log_console("Сжатие доступно только для файлов проекта, не для библиотек.")
+            return
+
+        base = self.current_file_name[:-4] if self.current_file_name.lower().endswith(".lua") else self.current_file_name
+        target = f"{base}_minify.lua"
+        if target == self.current_file_name:
+            return
+
+        self.project.save_file(target, minified)
+        if not self._ensure_project_path():
+            return
+        self.project.write_file(target)
+        recent_projects.add_recent_project(self.project.path)
+        self.project_tree_dock.refresh(self.project)
+        self._open_file(target)
+        self._log_console(f"Файл «{target}» создан ({len(minified)} из 8192 символов).")
+
     def _remove_file_from_project(self, filename: str) -> None:
         if self.project is None:
             return
@@ -822,6 +939,33 @@ class MainWindow(QMainWindow):
         else:
             self._sync_tabs()
         self._refresh_routing_ui()
+
+    def _rename_file_in_project(self, old_name: str) -> None:
+        if self.project is None:
+            return
+        name, ok = QInputDialog.getText(
+            self, "Переименовать файл", "Новое имя файла (.lua):", text=old_name
+        )
+        if not ok or not name.strip():
+            return
+        try:
+            real = self.project.rename_file(old_name, name.strip())
+        except ValueError as error:
+            QMessageBox.warning(self, "Переименовать файл", str(error))
+            return
+
+        if self.project.path is not None:
+            self.project.save()  # ссылки на файл в broadcast/receive могли измениться
+        if old_name in self._open_tabs:
+            self._open_tabs[self._open_tabs.index(old_name)] = real
+        self._library_tabs.discard(old_name)  # это файл проекта, а не библиотека
+        if self.current_file_name == old_name:
+            self.current_file_name = real
+        self.project_tree_dock.refresh(self.project)
+        self._sync_tabs()
+        self._update_window_title()
+        self._refresh_routing_ui()
+        self._log_console(f"Файл «{old_name}» переименован в «{real}».")
 
     def _update_window_title(self) -> None:
         if self.project is None:
@@ -886,7 +1030,6 @@ class MainWindow(QMainWindow):
         simulator = network.simulators.get(self.current_file_name)
         if simulator is None:
             return
-        self.input_dock.load_from_bank(simulator.input_bank)
         self.output_dock.update_from_bank(simulator.output_bank)
         self.monitor_dock.screen_widget.update_screen(
             simulator.screen.commands, simulator.screen.width, simulator.screen.height
@@ -953,6 +1096,38 @@ class MainWindow(QMainWindow):
         self._refresh_libraries_dock()
         self._open_library(real)
         self._log_console(f"Библиотека «{real}» создана.")
+
+    def _on_library_rename_requested(self, old_name: str) -> None:
+        name, ok = QInputDialog.getText(
+            self, "Переименовать библиотеку", "Новое название библиотеки:", text=old_name
+        )
+        if not ok or not name.strip():
+            return
+        try:
+            real = libraries.rename_library(old_name, name.strip())
+        except ValueError as error:
+            QMessageBox.warning(self, "Переименовать библиотеку", str(error))
+            return
+
+        if old_name in self._enabled_libraries:
+            self._enabled_libraries.discard(old_name)
+            self._enabled_libraries.add(real)
+            self._save_enabled_libraries()
+        if old_name in self._library_dirty:
+            self._library_dirty.discard(old_name)
+            self._library_dirty.add(real)
+        if old_name in self._open_tabs:
+            self._open_tabs[self._open_tabs.index(old_name)] = real
+        if old_name in self._library_tabs:
+            self._library_tabs.discard(old_name)
+            self._library_tabs.add(real)
+        if self.current_file_name == old_name:
+            self.current_file_name = real
+        self._refresh_libraries_dock()
+        self._refresh_library_completions_and_highlight()
+        self._sync_tabs()
+        self._update_window_title()
+        self._log_console(f"Библиотека «{old_name}» переименована в «{real}».")
 
     def _on_library_open_requested(self, name: str) -> None:
         self._open_library(name)
@@ -1069,6 +1244,7 @@ class MainWindow(QMainWindow):
         self.project_tree_dock = project_tree_dock
         project_tree_dock.fileActivated.connect(self._open_file)
         project_tree_dock.fileAddRequested.connect(self._add_file_to_project)
+        project_tree_dock.fileRenameRequested.connect(self._rename_file_in_project)
         project_tree_dock.fileRemoveRequested.connect(self._remove_file_from_project)
 
         libraries_dock = LibrariesDock(self)
@@ -1078,6 +1254,7 @@ class MainWindow(QMainWindow):
         libraries_dock.libraryOpenRequested.connect(self._on_library_open_requested)
         libraries_dock.libraryApplyRequested.connect(self._on_library_apply_requested)
         libraries_dock.libraryDisableRequested.connect(self._on_library_disable_requested)
+        libraries_dock.libraryRenameRequested.connect(self._on_library_rename_requested)
         libraries_dock.libraryDeleteRequested.connect(self._on_library_delete_requested)
 
         active_theme = load_active_theme()
@@ -1089,6 +1266,7 @@ class MainWindow(QMainWindow):
         editor_dock.tabs.currentChanged.connect(self._on_editor_tab_changed)
         editor_dock.tabs.tabCloseRequested.connect(self._on_editor_tab_close_requested)
         editor_dock.tabs.fileCloseRequested.connect(self._on_editor_tab_middle_clicked)
+        editor_dock.minifyRequested.connect(self._on_minify_requested)
 
         console_dock = LogDock(self)
         self.console_dock = console_dock
@@ -1124,10 +1302,11 @@ class MainWindow(QMainWindow):
         self._register_dock(connections_dock)
 
     def _arrange_docks_standard(self) -> None:
-        """Расставляет доки по стандартной раскладке: дерево проекта | редактор+консоль
-        | вывод-ввод(вкладки)+монитор. Вызывается при первом запуске и по кнопке
-        "Вид → Восстановить стандартное расположение" — восстанавливает доки после
-        перетаскивания, откола во всплывающее окно или скрытия."""
+        """Расставляет доки по стандартной раскладке: дерево проекта | редактор
+        | вывод-ввод(вкладки) сверху, консоль — под деревом и редактором,
+        монитор — под выводом. Вызывается при первом запуске и по кнопке
+        "Вид → Восстановить стандартное расположение" — восстанавливает доки
+        после перетаскивания, откола во всплывающее окно или скрытия."""
         project_tree_dock = self.project_tree_dock
         libraries_dock = self.libraries_dock
         editor_dock = self.editor_dock
@@ -1164,35 +1343,29 @@ class MainWindow(QMainWindow):
         for dock in docks:
             dock.setVisible(True)
 
-        # Сначала фиксируем общий горизонтальный ряд из трёх колонок —
-        # дерево проекта | редактор | вывод, — пока каждая колонка ещё
-        # состоит из одного дока. Только потом разбиваем колонки редактора
-        # и вывода по вертикали: если разбить по вертикали раньше, третья
-        # колонка встраивается внутрь вертикального сплиттера редактора,
-        # и консоль растягивается на всю ширину под редактором и выводом.
+        # Порядок встраивания важен: сначала создаём вертикальный ряд
+        # (дерево над консолью), затем расширяем верхний ряд по горизонтали
+        # (дерево + редактор + вывод) — тогда консоль растягивается под
+        # деревом И редактором, а не только под одной колонкой. Только после
+        # этого добавляем монитор справа от консоли в нижнем ряду.
         self.addDockWidget(Qt.DockWidgetArea.LeftDockWidgetArea, project_tree_dock)
+        self.splitDockWidget(project_tree_dock, console_dock, Qt.Orientation.Vertical)
         self.splitDockWidget(project_tree_dock, editor_dock, Qt.Orientation.Horizontal)
         self.splitDockWidget(editor_dock, output_dock, Qt.Orientation.Horizontal)
+        self.splitDockWidget(console_dock, monitor_dock, Qt.Orientation.Horizontal)
 
-        self.splitDockWidget(editor_dock, console_dock, Qt.Orientation.Vertical)
-
-        # Сначала разбиваем область вывода на верх/низ, и только потом
-        # объединяем ввод/вывод во вкладки внутри верхней части —
-        # иначе splitDockWidget после tabify присоединит monitor
-        # к той же группе вкладок вместо отдельной области.
-        self.splitDockWidget(output_dock, monitor_dock, Qt.Orientation.Vertical)
+        # Верхний ряд: вывод-ввод во вкладках, нижний ряд: монитор-связи во
+        # вкладках, левая панель: дерево-библиотеки во вкладках.
         self.tabifyDockWidget(output_dock, input_dock)
         self.tabifyDockWidget(monitor_dock, connections_dock)
-        output_dock.raise_()
-        monitor_dock.raise_()
-
-        # «Библиотеки» — вкладка под «Деревом проекта» на левой панели.
         self.tabifyDockWidget(project_tree_dock, libraries_dock)
+        input_dock.raise_()
+        monitor_dock.raise_()
         project_tree_dock.raise_()
 
         self.resizeDocks([project_tree_dock, editor_dock, output_dock], [1, 3, 3], Qt.Orientation.Horizontal)
         self.resizeDocks([editor_dock, console_dock], [1, 1], Qt.Orientation.Vertical)
-        self.resizeDocks([output_dock, monitor_dock], [1, 1], Qt.Orientation.Vertical)
+        self.resizeDocks([console_dock, monitor_dock], [4, 3], Qt.Orientation.Horizontal)
 
     def _register_dock(self, dock) -> None:
         """Добавляет док в список и кнопку переключения его видимости в меню "Вид"."""

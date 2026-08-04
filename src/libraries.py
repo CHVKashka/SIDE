@@ -88,6 +88,18 @@ def delete_library(name: str) -> None:
     path_for(name).unlink(missing_ok=True)
 
 
+def rename_library(old_name: str, new_name: str) -> str:
+    old_path = path_for(old_name)
+    if not old_path.exists():
+        raise ValueError(f"Библиотека «{_normalize_name(old_name)}» не найдена")
+    real = _normalize_name(new_name)
+    new_path = path_for(real)
+    if new_path.exists():
+        raise ValueError(f"Библиотека «{real}» уже существует")
+    old_path.rename(new_path)
+    return real
+
+
 def _strip_comments_and_strings(text: str) -> str:
     """Текст без комментариев и с пробелами на месте строковых литералов —
     чтобы идентификаторы не находились внутри комментариев и строк."""

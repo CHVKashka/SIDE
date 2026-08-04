@@ -37,6 +37,11 @@ class Simulator:
         """
         self.tick_count = 0
         self._loaded = False
+        # Новый запуск — карточки выходов показывают только записанные каналы.
+        self.input_bank.written_numbers.clear()
+        self.input_bank.written_bools.clear()
+        self.output_bank.written_numbers.clear()
+        self.output_bank.written_bools.clear()
 
         g = self._runtime.globals()
         g["input"] = InputAPI(self.input_bank)

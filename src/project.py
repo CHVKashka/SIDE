@@ -121,6 +121,30 @@ class Project:
             (self.path / filename).unlink(missing_ok=True)
         self._scrub_channel_routing_references(filename)
 
+    def rename_file(self, old_name: str, new_name: str) -> str:
+        """Переименовывает файл проекта: содержимое переносится под новое имя,
+        файл на диске переименовывается, а настройки трансляции/приёма каналов
+        этого файла и ссылки на него в остальных файлах обновляются."""
+        old_name = self._normalize(old_name)
+        new_name = self._normalize(new_name)
+        if old_name == new_name:
+            return new_name
+        if old_name not in self.files:
+            raise ValueError(f"Файл «{old_name}» не найден в проекте")
+        if new_name in self.files:
+            raise ValueError(f"Файл «{new_name}» уже есть в проекте")
+
+        self.files[new_name] = self.files.pop(old_name)
+        if old_name in self.dirty:
+            self.dirty.discard(old_name)
+            self.dirty.add(new_name)
+        if self.path is not None:
+            old_path = self.path / old_name
+            if old_path.exists():
+                old_path.rename(self.path / new_name)
+        self._rename_channel_routing_references(old_name, new_name)
+        return new_name
+
     def _scrub_channel_routing_references(self, filename: str) -> None:
         """Удаляет настройки трансляции/приёма самого удалённого файла и вычищает
         ссылки на него из настроек остальных файлов (иначе останутся висячие
@@ -135,6 +159,22 @@ class Project:
                 cfg.sources.remove(filename)
             cfg.numbers.pop(filename, None)
             cfg.bools.pop(filename, None)
+
+    def _rename_channel_routing_references(self, old_name: str, new_name: str) -> None:
+        """Переносит настройки трансляции/приёма переименованного файла на новое
+        имя и заменяет ссылки на старое имя в настройках остальных файлов."""
+        if old_name in self.broadcast:
+            self.broadcast[new_name] = self.broadcast.pop(old_name)
+        if old_name in self.receive:
+            self.receive[new_name] = self.receive.pop(old_name)
+        for cfg in self.broadcast.values():
+            if isinstance(cfg.targets, list):
+                cfg.targets = [new_name if t == old_name else t for t in cfg.targets]
+        for cfg in self.receive.values():
+            cfg.sources = [new_name if s == old_name else s for s in cfg.sources]
+            for key in (cfg.numbers, cfg.bools):
+                if old_name in key:
+                    key[new_name] = key.pop(old_name)
 
     def save(self, path: Path | None = None) -> None:
         """Сохраняет метаданные проекта (имя, конфигурация трансляции/приёма) в

@@ -1,12 +1,7 @@
 from PyQt6.QtCore import Qt, pyqtSignal
-from PyQt6.QtWidgets import (
-    QHBoxLayout,
-    QLabel,
-    QPushButton,
-    QTreeWidget,
-    QTreeWidgetItem,
-)
+from PyQt6.QtWidgets import QMenu, QTreeWidget, QTreeWidgetItem
 
+from src.ui.app_icons import app_icon
 from src.ui.base_dock_widget import BaseDockWidget
 
 
@@ -14,10 +9,11 @@ class LibrariesDock(BaseDockWidget):
     """Док-окно «Библиотеки» — список личных наборов Lua-функций.
 
     Каждая библиотека — строка с названием и галочкой «Использовать» (даёт
-    автонабор и зелёную подсветку функций в файлах проекта). Кнопки работают
-    с выбранной библиотекой: «Создать» — новая библиотека, «Открыть» —
-    открыть файл библиотеки в редакторе, «Применить» — вставить использованные
-    функции библиотеки в текущий файл, «Отключить» — убрать вставленный блок,
+    автонабор и зелёную подсветку функций в файлах проекта). Все действия
+    вынесены в контекстное меню строки (ПКМ): «Создать» — новая библиотека,
+    «Открыть» — открыть файл библиотеки в редакторе, «Применить» — вставить
+    использованные функции библиотеки в текущий файл, «Отключить» — убрать
+    вставленный блок, «Переименовать» — переименовать библиотеку,
     «Удалить» — удалить файл библиотеки. Док «тупой»: только эмитит сигналы,
     вся логика остаётся в `MainWindow`.
     """
@@ -29,6 +25,7 @@ class LibrariesDock(BaseDockWidget):
     libraryOpenRequested = pyqtSignal(str)
     libraryApplyRequested = pyqtSignal(str)
     libraryDisableRequested = pyqtSignal(str)
+    libraryRenameRequested = pyqtSignal(str)
     libraryDeleteRequested = pyqtSignal(str)
 
     def __init__(self, parent=None):
@@ -36,49 +33,15 @@ class LibrariesDock(BaseDockWidget):
         self._refreshing = False
 
     def _setup_ui(self) -> None:
-        hint = QLabel(
-            "Функции библиотеки с галочкой «Использовать» доступны в автонаборе "
-            "и подсвечены зелёным. «Применить» вставит использованные функции "
-            "в текущий файл.",
-            self.content,
-        )
-        hint.setWordWrap(True)
-        self.content_layout.addWidget(hint)
-
         self.list = QTreeWidget(self.content)
         self.list.setObjectName("LibrariesDock_list")
         self.list.setHeaderLabels(["Библиотека", "Использовать"])
         self.list.setColumnWidth(0, 150)
         self.list.itemChanged.connect(self._on_item_changed)
         self.list.itemDoubleClicked.connect(self._on_item_double_clicked)
-        self.list.itemSelectionChanged.connect(self._on_selection_changed)
+        self.list.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
+        self.list.customContextMenuRequested.connect(self._on_context_menu)
         self.content_layout.addWidget(self.list)
-
-        first_row = QHBoxLayout()
-        self.create_button = QPushButton("Создать", self.content)
-        self.create_button.clicked.connect(self.libraryCreateRequested.emit)
-        first_row.addWidget(self.create_button)
-
-        self.open_button = QPushButton("Открыть", self.content)
-        self.open_button.clicked.connect(self._on_open_clicked)
-        first_row.addWidget(self.open_button)
-
-        self.delete_button = QPushButton("Удалить", self.content)
-        self.delete_button.clicked.connect(self._on_delete_clicked)
-        first_row.addWidget(self.delete_button)
-        self.content_layout.addLayout(first_row)
-
-        second_row = QHBoxLayout()
-        self.apply_button = QPushButton("Применить", self.content)
-        self.apply_button.clicked.connect(self._on_apply_clicked)
-        second_row.addWidget(self.apply_button)
-
-        self.disable_button = QPushButton("Отключить", self.content)
-        self.disable_button.clicked.connect(self._on_disable_clicked)
-        second_row.addWidget(self.disable_button)
-        self.content_layout.addLayout(second_row)
-
-        self._on_selection_changed()
 
     def show_libraries(self, names: list[str], enabled: set[str]) -> None:
         self._refreshing = True
@@ -97,11 +60,6 @@ class LibrariesDock(BaseDockWidget):
             return None
         return items[0].data(0, Qt.ItemDataRole.UserRole)
 
-    def _on_selection_changed(self) -> None:
-        has_selection = bool(self.list.selectedItems())
-        for button in (self.open_button, self.apply_button, self.disable_button, self.delete_button):
-            button.setEnabled(has_selection)
-
     def _on_item_changed(self, item: QTreeWidgetItem, column: int) -> None:
         if self._refreshing or column != 1:
             return
@@ -114,22 +72,25 @@ class LibrariesDock(BaseDockWidget):
         if name:
             self.libraryOpenRequested.emit(name)
 
-    def _on_open_clicked(self) -> None:
-        name = self._selected_library()
+    def _on_context_menu(self, position) -> None:
+        item = self.list.itemAt(position)
+        name = item.data(0, Qt.ItemDataRole.UserRole) if item else None
         if name:
-            self.libraryOpenRequested.emit(name)
+            self.list.setCurrentItem(item)
 
-    def _on_apply_clicked(self) -> None:
-        name = self._selected_library()
+        menu = QMenu(self.list)
+        create_action = menu.addAction(app_icon("add"), "Создать")
+        create_action.triggered.connect(self.libraryCreateRequested.emit)
         if name:
-            self.libraryApplyRequested.emit(name)
-
-    def _on_disable_clicked(self) -> None:
-        name = self._selected_library()
-        if name:
-            self.libraryDisableRequested.emit(name)
-
-    def _on_delete_clicked(self) -> None:
-        name = self._selected_library()
-        if name:
-            self.libraryDeleteRequested.emit(name)
+            menu.addSeparator()
+            open_action = menu.addAction("Открыть")
+            open_action.triggered.connect(lambda: self.libraryOpenRequested.emit(name))
+            apply_action = menu.addAction("Применить")
+            apply_action.triggered.connect(lambda: self.libraryApplyRequested.emit(name))
+            disable_action = menu.addAction("Отключить")
+            disable_action.triggered.connect(lambda: self.libraryDisableRequested.emit(name))
+            rename_action = menu.addAction("Переименовать")
+            rename_action.triggered.connect(lambda: self.libraryRenameRequested.emit(name))
+            delete_action = menu.addAction(app_icon("delete"), "Удалить")
+            delete_action.triggered.connect(lambda: self.libraryDeleteRequested.emit(name))
+        menu.exec(self.list.viewport().mapToGlobal(position))

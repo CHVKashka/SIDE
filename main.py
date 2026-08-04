@@ -1,3 +1,4 @@
+import gc
 import sys
 from pathlib import Path
 
@@ -12,14 +13,38 @@ from src.ui.theme_manager import load_active_theme
 APP_ICON = Path(__file__).resolve().parent / "Stormworks_IDE.ico"
 
 
+def _set_windows_taskbar_icon() -> None:
+    # Без явного AppUserModelID панель задач Windows берёт иконку из
+    # python.exe, игнорируя setWindowIcon. Задаём собственный ID, чтобы
+    # кнопка в панели задач показывала иконку приложения (WM_SETICON).
+    if sys.platform != "win32":
+        return
+    import ctypes
+
+    ctypes.windll.shell32.SetCurrentProcessExplicitAppUserModelID(
+        "stormworks.ide.app.1"
+    )
+
+
 def main() -> int:
+    _set_windows_taskbar_icon()
     app = QApplication(sys.argv)
     app.setWindowIcon(QIcon(str(APP_ICON)))
     load_bundled_fonts()
     app.setStyleSheet(render_qss(load_active_theme()))
     window = MainWindow()
     window.show()
-    return app.exec()
+    exit_code = app.exec()
+
+    # Явно разрушаем окно и его дочерние виджеты до завершения интерпретатора.
+    # Без этого SIP при завершении процесса находит осиротевшие C++-объекты
+    # (виджеты, уже удалённые Qt по родительской цепочке) и падает с access
+    # violation в sip.cp312-win_amd64.pyd (0xC0000005).
+    window.deleteLater()
+    app.processEvents()
+    del window
+    gc.collect()
+    return exit_code
 
 
 if __name__ == "__main__":

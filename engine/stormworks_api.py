@@ -13,12 +13,19 @@ MAP_COLOR_NAMES = ("ocean", "shallows", "land", "grass", "sand", "snow", "rock",
 
 
 class ChannelBank:
-    """Хранилище булевых и числовых каналов (1..32, как в Stormworks)."""
+    """Хранилище булевых и числовых каналов (1..32, как в Stormworks).
+
+    `written_numbers`/`written_bools` — каналы, в которые реально записывали
+    в текущем запуске (`set_number`/`set_bool`). Нужны для отображения
+    выходов: карточка канала появляется, только когда его записали.
+    """
 
     def __init__(self, size: int = CHANNEL_COUNT):
         self.size = size
         self.bools: list[bool] = [False] * size
         self.numbers: list[float] = [0.0] * size
+        self.written_numbers: set[int] = set()
+        self.written_bools: set[int] = set()
 
     def get_bool(self, channel: int) -> bool:
         index = int(channel) - 1
@@ -28,6 +35,7 @@ class ChannelBank:
         index = int(channel) - 1
         if 0 <= index < self.size:
             self.bools[index] = bool(value)
+            self.written_bools.add(index)
 
     def get_number(self, channel: int) -> float:
         index = int(channel) - 1
@@ -37,6 +45,7 @@ class ChannelBank:
         index = int(channel) - 1
         if 0 <= index < self.size:
             self.numbers[index] = float(value)
+            self.written_numbers.add(index)
 
 
 class InputAPI:
