@@ -6,6 +6,7 @@ from PyQt6.QtCore import QRect, QSize, Qt
 from PyQt6.QtGui import QColor, QFont, QIcon, QPainter, QPixmap
 from PyQt6.QtWidgets import QStyle, QStyledItemDelegate, QStyleOptionViewItem
 
+from src.i18n import t
 from src.ui.lua_completion import KIND_LABELS
 
 KIND_ROLE = Qt.ItemDataRole.UserRole + 1
@@ -75,7 +76,7 @@ class CompletionItemDelegate(QStyledItemDelegate):
             icon.paint(painter, icon_rect)
 
         kind = index.data(KIND_ROLE)
-        kind_label = KIND_LABELS.get(kind, "")
+        kind_label = t(KIND_LABELS.get(kind, ""))
 
         name_rect = option.rect.adjusted(icon_rect.width() + 14, 0, -KIND_COLUMN_WIDTH, 0)
         painter.setPen(option.palette.highlightedText().color() if selected else option.palette.text().color())

@@ -11,6 +11,7 @@ from PyQt6.QtWidgets import (
     QGraphicsView,
 )
 
+from src.i18n import t
 from src.ui.base_dock_widget import BaseDockWidget
 
 NODE_RADIUS = 30
@@ -48,7 +49,7 @@ class ConnectionsDock(BaseDockWidget):
     DEFAULT_AREA = Qt.DockWidgetArea.BottomDockWidgetArea
 
     def __init__(self, parent=None):
-        super().__init__("Связи файлов", parent)
+        super().__init__(t("dock.connections.title"), parent)
 
     def _setup_ui(self) -> None:
         self.scene = QGraphicsScene(self.content)
@@ -60,7 +61,7 @@ class ConnectionsDock(BaseDockWidget):
         self.scene.clear()
 
         if not filenames:
-            placeholder = self.scene.addText("Нет открытого проекта")
+            placeholder = self.scene.addText(t("connections.no_project"))
             placeholder.setDefaultTextColor(PLACEHOLDER_COLOR)
             return
 
@@ -160,7 +161,7 @@ class ConnectionsDock(BaseDockWidget):
     def _format_label(connection) -> str:
         parts = []
         if connection.numbers:
-            parts.append(f"Ч:{len(connection.numbers)}")
+            parts.append(t("connections.numbers_label", count=len(connection.numbers)))
         if connection.bools:
-            parts.append(f"Л:{len(connection.bools)}")
+            parts.append(t("connections.bools_label", count=len(connection.bools)))
         return ", ".join(parts)

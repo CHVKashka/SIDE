@@ -10,6 +10,8 @@ from PyQt6.QtWidgets import (
     QPushButton,
 )
 
+from src.i18n import t
+
 
 class EditPatternGroupDialog(QDialog):
     """Редактирование группы подсветки, заданной регулярным выражением
@@ -30,19 +32,19 @@ class EditPatternGroupDialog(QDialog):
         self._color = QColor(color) if color is not None else QColor("#C9CDD6")
 
         self.name_edit = QLineEdit(name, self)
-        self.name_edit.setPlaceholderText("Например: Числа")
+        self.name_edit.setPlaceholderText(t("highlight.group.pattern_name_placeholder"))
 
         self.pattern_edit = QLineEdit(pattern, self)
-        self.pattern_edit.setPlaceholderText(r"Например: \b[0-9]+\.?[0-9]*\b")
+        self.pattern_edit.setPlaceholderText(r"\b[0-9]+\.?[0-9]*\b")
 
         self.color_button = QPushButton(self)
         self.color_button.clicked.connect(self._pick_color)
         self._refresh_color_button()
 
         layout = QFormLayout(self)
-        layout.addRow("Название", self.name_edit)
-        layout.addRow("Регулярное выражение", self.pattern_edit)
-        layout.addRow("Цвет", self.color_button)
+        layout.addRow(t("highlight.group.name"), self.name_edit)
+        layout.addRow(t("highlight.group.pattern"), self.pattern_edit)
+        layout.addRow(t("highlight.group.color"), self.color_button)
 
         buttons = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel, self
@@ -52,7 +54,7 @@ class EditPatternGroupDialog(QDialog):
         layout.addRow(buttons)
 
     def _pick_color(self) -> None:
-        color = QColorDialog.getColor(self._color, self, "Выберите цвет")
+        color = QColorDialog.getColor(self._color, self, t("highlight.pick_color"))
         if color.isValid():
             self._color = color
             self._refresh_color_button()
@@ -64,14 +66,14 @@ class EditPatternGroupDialog(QDialog):
 
     def _on_accept(self) -> None:
         if not self.name_edit.text().strip():
-            QMessageBox.warning(self, self.windowTitle(), "Укажите название группы.")
+            QMessageBox.warning(self, self.windowTitle(), t("highlight.group.name_required"))
             return
         text = self.pattern_edit.text().strip()
         if not text:
-            QMessageBox.warning(self, self.windowTitle(), "Регулярное выражение не может быть пустым.")
+            QMessageBox.warning(self, self.windowTitle(), t("highlight.group.pattern_required"))
             return
         if not QRegularExpression(text).isValid():
-            QMessageBox.warning(self, self.windowTitle(), "Некорректное регулярное выражение.")
+            QMessageBox.warning(self, self.windowTitle(), t("highlight.group.pattern_invalid"))
             return
         self.accept()
 

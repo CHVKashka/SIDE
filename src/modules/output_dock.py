@@ -9,17 +9,21 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from src.i18n import t
 from src.ui.base_dock_widget import BaseDockWidget
 from src.ui.multi_file_select_button import MultiFileSelectButton
 from src.ui.number_input_widget import format_number
 
 CHANNEL_COUNT = 32
 
-BROADCAST_SPECIAL_OPTIONS = [("none", "Не отправлять"), ("all", "Во все")]
+BROADCAST_SPECIAL_OPTIONS = [
+    ("none", "output.broadcast.none"),
+    ("all", "output.broadcast.all"),
+]
 
 # Подписи значений булевых каналов.
-BOOL_ON_LABEL = "Вкл"
-BOOL_OFF_LABEL = "Выкл"
+BOOL_ON_LABEL = "output.bool_on"
+BOOL_OFF_LABEL = "output.bool_off"
 
 
 class OutputDock(BaseDockWidget):
@@ -45,25 +49,25 @@ class OutputDock(BaseDockWidget):
     logicChannelsButtonClicked = pyqtSignal()
 
     def __init__(self, parent=None):
-        super().__init__("Вывод", parent)
+        super().__init__(t("dock.output.title"), parent)
         self._bank = None
         self._number_cards: dict[int, QWidget] = {}
         self._bool_cards: dict[int, QWidget] = {}
 
     def _setup_ui(self) -> None:
         toolbar = QHBoxLayout()
-        toolbar.addWidget(QLabel("Транслировать выход:", self.content))
+        toolbar.addWidget(QLabel(t("output.broadcast_label"), self.content))
 
         self.broadcast_select = MultiFileSelectButton(BROADCAST_SPECIAL_OPTIONS, self.content)
         self.broadcast_select.selectionChanged.connect(self.broadcastTargetsChanged)
         toolbar.addWidget(self.broadcast_select)
 
-        self.digital_channels_button = QPushButton("Цифровые выходы", self.content)
+        self.digital_channels_button = QPushButton(t("output.digital_channels"), self.content)
         self.digital_channels_button.setEnabled(False)
         self.digital_channels_button.clicked.connect(self.digitalChannelsButtonClicked)
         toolbar.addWidget(self.digital_channels_button)
 
-        self.logic_channels_button = QPushButton("Логические выходы", self.content)
+        self.logic_channels_button = QPushButton(t("output.logic_channels"), self.content)
         self.logic_channels_button.setEnabled(False)
         self.logic_channels_button.clicked.connect(self.logicChannelsButtonClicked)
         toolbar.addWidget(self.logic_channels_button)
@@ -116,7 +120,7 @@ class OutputDock(BaseDockWidget):
         badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
         layout.addWidget(badge)
 
-        name_label = QLabel(f"Канал {channel + 1}", card)
+        name_label = QLabel(t("output.channel_n", channel=channel + 1), card)
         name_label.setObjectName("OutputDock_channel_name_label")
         layout.addWidget(name_label)
 
@@ -152,7 +156,7 @@ class OutputDock(BaseDockWidget):
             if is_number:
                 value_label.setText(format_number(bank.numbers[channel]))
             else:
-                value_label.setText(BOOL_ON_LABEL if bank.bools[channel] else BOOL_OFF_LABEL)
+                value_label.setText(t(BOOL_ON_LABEL if bank.bools[channel] else BOOL_OFF_LABEL))
         for channel in [ch for ch in cards if ch not in written]:
             card = cards.pop(channel)
             layout.removeWidget(card)

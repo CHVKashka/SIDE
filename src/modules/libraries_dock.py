@@ -1,6 +1,7 @@
 from PyQt6.QtCore import Qt, pyqtSignal
 from PyQt6.QtWidgets import QMenu, QTreeWidget, QTreeWidgetItem
 
+from src.i18n import t
 from src.ui.app_icons import app_icon
 from src.ui.base_dock_widget import BaseDockWidget
 
@@ -29,13 +30,13 @@ class LibrariesDock(BaseDockWidget):
     libraryDeleteRequested = pyqtSignal(str)
 
     def __init__(self, parent=None):
-        super().__init__("Библиотеки", parent)
+        super().__init__(t("dock.libraries.title"), parent)
         self._refreshing = False
 
     def _setup_ui(self) -> None:
         self.list = QTreeWidget(self.content)
         self.list.setObjectName("LibrariesDock_list")
-        self.list.setHeaderLabels(["Библиотека", "Использовать"])
+        self.list.setHeaderLabels([t("libraries.header_name"), t("libraries.header_use")])
         self.list.setColumnWidth(0, 150)
         self.list.itemChanged.connect(self._on_item_changed)
         self.list.itemDoubleClicked.connect(self._on_item_double_clicked)
@@ -79,18 +80,18 @@ class LibrariesDock(BaseDockWidget):
             self.list.setCurrentItem(item)
 
         menu = QMenu(self.list)
-        create_action = menu.addAction(app_icon("add"), "Создать")
+        create_action = menu.addAction(app_icon("add"), t("libraries.create"))
         create_action.triggered.connect(self.libraryCreateRequested.emit)
         if name:
             menu.addSeparator()
-            open_action = menu.addAction("Открыть")
+            open_action = menu.addAction(t("libraries.open"))
             open_action.triggered.connect(lambda: self.libraryOpenRequested.emit(name))
-            apply_action = menu.addAction("Применить")
+            apply_action = menu.addAction(t("libraries.apply"))
             apply_action.triggered.connect(lambda: self.libraryApplyRequested.emit(name))
-            disable_action = menu.addAction("Отключить")
+            disable_action = menu.addAction(t("libraries.disable"))
             disable_action.triggered.connect(lambda: self.libraryDisableRequested.emit(name))
-            rename_action = menu.addAction("Переименовать")
+            rename_action = menu.addAction(t("libraries.rename"))
             rename_action.triggered.connect(lambda: self.libraryRenameRequested.emit(name))
-            delete_action = menu.addAction(app_icon("delete"), "Удалить")
+            delete_action = menu.addAction(app_icon("delete"), t("libraries.delete"))
             delete_action.triggered.connect(lambda: self.libraryDeleteRequested.emit(name))
         menu.exec(self.list.viewport().mapToGlobal(position))

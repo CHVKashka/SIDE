@@ -21,13 +21,14 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from src.i18n import t
 from src.ui.app_icons import app_icon
 from src.ui.input_sources import BUTTON_TYPES, BoolSource
 
 BUTTON_TYPE_LABELS = {
-    "toggle": "Toggle — переключатель",
-    "push": "Push — пока зажата",
-    "pulse": "Pulse — 1 тик на нажатие",
+    "toggle": "bool_type.toggle",
+    "push": "bool_type.push",
+    "pulse": "bool_type.pulse",
 }
 
 # Как долго светиться кнопке после пульса (чисто визуально).
@@ -66,7 +67,7 @@ class BoolInputWidget(QWidget):
         self.channel_badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
         layout.addWidget(self.channel_badge)
 
-        self.signal_button = QPushButton("Сигнал", self)
+        self.signal_button = QPushButton(t("input.signal"), self)
         self.signal_button.setObjectName("InputDock_signal_button")
         self.signal_button.setFixedSize(34, 34)
         self.signal_button.pressed.connect(self.trigger_press)
@@ -79,7 +80,7 @@ class BoolInputWidget(QWidget):
         settings_button.setIcon(app_icon("settings"))
         settings_button.setIconSize(QSize(18, 18))
         settings_button.setFixedSize(34, 34)
-        settings_button.setToolTip("Настройки")
+        settings_button.setToolTip(t("common.settings"))
         settings_button.clicked.connect(self.settingsRequested)
         layout.addWidget(settings_button)
 
@@ -88,7 +89,7 @@ class BoolInputWidget(QWidget):
         delete_button.setIcon(app_icon("delete"))
         delete_button.setIconSize(QSize(18, 18))
         delete_button.setFixedSize(34, 34)
-        delete_button.setToolTip("Удалить")
+        delete_button.setToolTip(t("common.delete"))
         delete_button.clicked.connect(self.deleteRequested)
         layout.addWidget(delete_button)
 
@@ -118,9 +119,9 @@ class BoolInputWidget(QWidget):
         style.polish(self.signal_button)
         self.signal_button.update()
 
-        hint = BUTTON_TYPE_LABELS.get(self.source.button_type, self.source.button_type)
+        hint = t(BUTTON_TYPE_LABELS.get(self.source.button_type, self.source.button_type))
         if self.source.hotkey:
-            hint += f" · хоткей: {self.source.hotkey}"
+            hint += t("input.hotkey_suffix", hotkey=self.source.hotkey)
         self.signal_button.setToolTip(hint)
 
     def update_after_settings(self) -> None:
@@ -133,28 +134,27 @@ class BoolInputSettingsDialog(QDialog):
     def __init__(self, source: BoolSource, parent: QWidget | None = None):
         super().__init__(parent)
         self.source = source
-        self.setWindowTitle(f"Настройки кнопки канала {source.channel}")
+        self.setWindowTitle(t("input.button_settings_title", channel=source.channel))
         self.setMinimumWidth(320)
 
         form = QFormLayout(self)
 
         self.type_combo = QComboBox(self)
         for key in BUTTON_TYPES:
-            self.type_combo.addItem(BUTTON_TYPE_LABELS.get(key, key), key)
-        form.addRow("Тип кнопки:", self.type_combo)
+            self.type_combo.addItem(t(BUTTON_TYPE_LABELS.get(key, key)), key)
+        form.addRow(t("input.button_type_label"), self.type_combo)
 
-        hint = QLabel("Хоткей дублирует нажатие кнопки, пока работает приложение\n"
-                      "(не действует, когда фокус на поле ввода текста).", self)
+        hint = QLabel(t("input.hotkey_hint"), self)
         hint.setWordWrap(True)
         form.addRow(hint)
 
         key_row = QHBoxLayout()
         self.key_edit = QKeySequenceEdit(self)
         key_row.addWidget(self.key_edit, 1)
-        clear_button = QPushButton("Очистить", self)
+        clear_button = QPushButton(t("common.clear"), self)
         clear_button.clicked.connect(lambda: self.key_edit.clear())
         key_row.addWidget(clear_button)
-        form.addRow("Хоткей:", key_row)
+        form.addRow(t("input.hotkey_label"), key_row)
 
         buttons = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel,

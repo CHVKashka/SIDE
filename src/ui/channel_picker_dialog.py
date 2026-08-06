@@ -1,5 +1,6 @@
 from PyQt6.QtWidgets import QDialog, QDialogButtonBox, QVBoxLayout
 
+from src.i18n import t
 from src.ui.channel_grid_widget import ChannelGridWidget
 
 
@@ -7,9 +8,9 @@ class ChannelPickerDialog(QDialog):
     """Выбор каналов для трансляции — один общий список 1..32, одинаковый
     для всех выбранных файлов-получателей."""
 
-    def __init__(self, parent=None, title: str = "Выбор каналов", selected: list[int] | None = None):
+    def __init__(self, parent=None, title: str | None = None, selected: list[int] | None = None):
         super().__init__(parent)
-        self.setWindowTitle(title)
+        self.setWindowTitle(title or t("channel_picker.default_title"))
 
         self.grid = ChannelGridWidget(parent=self)
         self.grid.set_checked_channels(selected or [])

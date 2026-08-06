@@ -14,6 +14,7 @@ from PyQt6.QtGui import (
 )
 from PyQt6.QtWidgets import QCompleter, QHBoxLayout, QLabel, QLineEdit, QPlainTextEdit, QPushButton, QTextEdit, QWidget
 
+from src.i18n import t
 from src.ui.app_icons import app_icon
 from src.ui.lua_completion import (
     KIND_CLASS,
@@ -281,7 +282,7 @@ class CodeEditor(QPlainTextEdit):
         layout.setSpacing(4)
 
         self.search_edit = QLineEdit(self._search_bar)
-        self.search_edit.setPlaceholderText("Найти в редакторе…")
+        self.search_edit.setPlaceholderText(t("editor.search_placeholder"))
         self.search_edit.setClearButtonEnabled(True)
         self.search_edit.textChanged.connect(self._on_query_changed)
         self.search_edit.returnPressed.connect(self._go_next)
@@ -289,23 +290,23 @@ class CodeEditor(QPlainTextEdit):
 
         self.search_up = QPushButton("▲", self._search_bar)
         self.search_up.setFixedWidth(32)
-        self.search_up.setToolTip("Предыдущее совпадение")
+        self.search_up.setToolTip(t("log.search_prev_tooltip"))
         self.search_up.clicked.connect(self._go_prev)
         layout.addWidget(self.search_up)
 
         self.search_down = QPushButton("▼", self._search_bar)
         self.search_down.setFixedWidth(32)
-        self.search_down.setToolTip("Следующее совпадение")
+        self.search_down.setToolTip(t("log.search_next_tooltip"))
         self.search_down.clicked.connect(self._go_next)
         layout.addWidget(self.search_down)
 
         self.search_count = QLabel("0/0", self._search_bar)
-        self.search_count.setToolTip("Текущее/всего совпадений")
+        self.search_count.setToolTip(t("log.search_count_tooltip"))
         layout.addWidget(self.search_count)
 
         close_button = QPushButton(self._search_bar)
         close_button.setIcon(app_icon("close"))
-        close_button.setToolTip("Закрыть поиск (Esc)")
+        close_button.setToolTip(t("editor.search_close_tooltip"))
         close_button.clicked.connect(self.close_search)
         layout.addWidget(close_button)
 

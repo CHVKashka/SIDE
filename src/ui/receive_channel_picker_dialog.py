@@ -1,5 +1,6 @@
 from PyQt6.QtWidgets import QComboBox, QDialog, QDialogButtonBox, QLabel, QVBoxLayout
 
+from src.i18n import t
 from src.ui.channel_grid_widget import ChannelGridWidget
 
 
@@ -11,12 +12,12 @@ class ReceiveChannelPickerDialog(QDialog):
     def __init__(
         self,
         parent=None,
-        title: str = "Выбор каналов",
+        title: str | None = None,
         sources: list[str] | None = None,
         channels_by_source: dict[str, list[int]] | None = None,
     ):
         super().__init__(parent)
-        self.setWindowTitle(title)
+        self.setWindowTitle(title or t("channel_picker.default_title"))
 
         self._sources = list(sources or [])
         self._channels_by_source: dict[str, list[int]] = {
@@ -28,7 +29,7 @@ class ReceiveChannelPickerDialog(QDialog):
         self.grid = ChannelGridWidget(parent=self)
 
         layout = QVBoxLayout(self)
-        layout.addWidget(QLabel("Источник:", self))
+        layout.addWidget(QLabel(t("receive_channel_picker.source_label"), self))
         layout.addWidget(self.source_combo)
         layout.addWidget(self.grid)
 

@@ -17,6 +17,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from src.i18n import t
 from src.ui.app_icons import app_icon
 from src.ui.base_dock_widget import BaseDockWidget
 from src.ui.bool_input_widget import BoolInputSettingsDialog, BoolInputWidget
@@ -26,7 +27,7 @@ from src.ui.number_input_widget import NumberInputSettingsDialog, NumberInputWid
 
 CHANNEL_COUNT = 32
 
-RECEIVE_SPECIAL_OPTIONS = [("none", "Не принимать")]
+RECEIVE_SPECIAL_OPTIONS = [("none", "input.receive.none")]
 
 
 class InputDock(BaseDockWidget):
@@ -47,7 +48,7 @@ class InputDock(BaseDockWidget):
     logicChannelsButtonClicked = pyqtSignal()
 
     def __init__(self, parent=None):
-        super().__init__("Ввод", parent)
+        super().__init__(t("dock.input.title"), parent)
 
     def _setup_ui(self) -> None:
         self._number_sources: list[NumberSource] = []
@@ -69,18 +70,18 @@ class InputDock(BaseDockWidget):
     # ---- приём данных из других файлов проекта (верхняя панель) ----
     def _build_receive_toolbar(self) -> None:
         toolbar = QHBoxLayout()
-        toolbar.addWidget(QLabel("Принимать данные:", self.content))
+        toolbar.addWidget(QLabel(t("input.receive_label"), self.content))
 
         self.receive_select = MultiFileSelectButton(RECEIVE_SPECIAL_OPTIONS, self.content)
         self.receive_select.selectionChanged.connect(self.receiveSourcesChanged)
         toolbar.addWidget(self.receive_select)
 
-        self.digital_channels_button = QPushButton("Цифровые входы", self.content)
+        self.digital_channels_button = QPushButton(t("input.digital_channels"), self.content)
         self.digital_channels_button.setEnabled(False)
         self.digital_channels_button.clicked.connect(self.digitalChannelsButtonClicked)
         toolbar.addWidget(self.digital_channels_button)
 
-        self.logic_channels_button = QPushButton("Логические входы", self.content)
+        self.logic_channels_button = QPushButton(t("input.logic_channels"), self.content)
         self.logic_channels_button.setEnabled(False)
         self.logic_channels_button.clicked.connect(self.logicChannelsButtonClicked)
         toolbar.addWidget(self.logic_channels_button)
@@ -108,12 +109,12 @@ class InputDock(BaseDockWidget):
         layout.setSpacing(4)
 
         row = QHBoxLayout()
-        row.addWidget(QLabel("Канал:", tab))
+        row.addWidget(QLabel(t("input.channel_label"), tab))
         self._number_channel_combo = QComboBox(tab)
         for channel in range(1, CHANNEL_COUNT + 1):
             self._number_channel_combo.addItem(str(channel), channel)
         row.addWidget(self._number_channel_combo)
-        self._number_add_button = QPushButton("Добавить", tab)
+        self._number_add_button = QPushButton(t("input.add"), tab)
         self._number_add_button.setObjectName("InputDock_add_button")
         self._number_add_button.setIcon(app_icon("add"))
         self._number_add_button.setIconSize(QSize(16, 16))
@@ -139,12 +140,12 @@ class InputDock(BaseDockWidget):
         layout.setSpacing(4)
 
         row = QHBoxLayout()
-        row.addWidget(QLabel("Канал:", tab))
+        row.addWidget(QLabel(t("input.channel_label"), tab))
         self._bool_channel_combo = QComboBox(tab)
         for channel in range(1, CHANNEL_COUNT + 1):
             self._bool_channel_combo.addItem(str(channel), channel)
         row.addWidget(self._bool_channel_combo)
-        self._bool_add_button = QPushButton("Добавить", tab)
+        self._bool_add_button = QPushButton(t("input.add"), tab)
         self._bool_add_button.setObjectName("InputDock_add_button")
         self._bool_add_button.setIcon(app_icon("add"))
         self._bool_add_button.setIconSize(QSize(16, 16))

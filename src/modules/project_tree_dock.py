@@ -1,6 +1,7 @@
 from PyQt6.QtCore import Qt, pyqtSignal
 from PyQt6.QtWidgets import QLabel, QMenu, QTreeWidget, QTreeWidgetItem
 
+from src.i18n import t
 from src.ui.app_icons import app_icon
 from src.ui.base_dock_widget import BaseDockWidget
 
@@ -24,10 +25,10 @@ class ProjectTreeDock(BaseDockWidget):
     fileRemoveRequested = pyqtSignal(str)
 
     def __init__(self, parent=None):
-        super().__init__("Дерево проекта", parent)
+        super().__init__(t("dock.project_tree.title"), parent)
 
     def _setup_ui(self) -> None:
-        self.project_label = QLabel("Проект не открыт", self.content)
+        self.project_label = QLabel(t("project_tree.no_project"), self.content)
         self.content_layout.addWidget(self.project_label)
 
         self.tree = QTreeWidget(self.content)
@@ -39,11 +40,11 @@ class ProjectTreeDock(BaseDockWidget):
         self.content_layout.addWidget(self.tree)
 
     def show_project(self, project) -> None:
-        self.project_label.setText(f"Проект: {project.name}")
+        self.project_label.setText(t("project_tree.project", name=project.name))
         self.refresh(project)
 
     def show_no_project(self) -> None:
-        self.project_label.setText("Проект не открыт")
+        self.project_label.setText(t("project_tree.no_project"))
         self.tree.clear()
 
     def refresh(self, project) -> None:
@@ -66,12 +67,12 @@ class ProjectTreeDock(BaseDockWidget):
             self.tree.setCurrentItem(item)
 
         menu = QMenu(self.tree)
-        add_action = menu.addAction(app_icon("add"), "Добавить файл")
+        add_action = menu.addAction(app_icon("add"), t("project_tree.add_file"))
         add_action.triggered.connect(self.fileAddRequested.emit)
         if filename:
             menu.addSeparator()
-            rename_action = menu.addAction("Переименовать")
+            rename_action = menu.addAction(t("project_tree.rename"))
             rename_action.triggered.connect(lambda: self.fileRenameRequested.emit(filename))
-            delete_action = menu.addAction(app_icon("delete"), "Удалить")
+            delete_action = menu.addAction(app_icon("delete"), t("project_tree.delete"))
             delete_action.triggered.connect(lambda: self.fileRemoveRequested.emit(filename))
         menu.exec(self.tree.viewport().mapToGlobal(position))

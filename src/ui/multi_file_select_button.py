@@ -1,6 +1,8 @@
 from PyQt6.QtCore import pyqtSignal
 from PyQt6.QtWidgets import QCheckBox, QFrame, QMenu, QToolButton, QVBoxLayout, QWidget, QWidgetAction
 
+from src.i18n import t
+
 
 class MultiFileSelectButton(QToolButton):
     """Кнопка-дропдаун с множественным выбором файлов проекта — выпадающее
@@ -33,7 +35,7 @@ class MultiFileSelectButton(QToolButton):
 
         self._special_checks: dict[str, QCheckBox] = {}
         for value, label in self._special_options:
-            check = QCheckBox(label, self._container)
+            check = QCheckBox(t(label), self._container)
             check.toggled.connect(lambda checked, v=value: self._on_special_toggled(v, checked))
             self._layout.addWidget(check)
             self._special_checks[value] = check
@@ -143,9 +145,10 @@ class MultiFileSelectButton(QToolButton):
     def _update_button_text(self) -> None:
         if isinstance(self._value, list):
             if len(self._value) <= 2:
-                text = ", ".join(self._value) if self._value else "Не выбрано"
+                text = ", ".join(self._value) if self._value else t("common.not_selected")
             else:
-                text = f"Выбрано файлов: {len(self._value)}"
+                text = t("common.files_selected", count=len(self._value))
         else:
-            text = dict(self._special_options).get(self._value, str(self._value))
+            label = dict(self._special_options).get(self._value, str(self._value))
+            text = t(label)
         self.setText(text)

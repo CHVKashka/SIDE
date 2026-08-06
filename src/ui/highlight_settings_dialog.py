@@ -11,14 +11,15 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from src.i18n import t
 from src.ui import theme_manager
 from src.ui.add_highlight_group_dialog import AddHighlightGroupDialog
 from src.ui.edit_pattern_group_dialog import EditPatternGroupDialog
-from src.ui.lua_syntax_highlighter import LuaSyntaxHighlighter
+from src.ui.lua_syntax_highlighter import LuaSyntaxHighlighter, translate_group_label
 
 # Имя, предлагаемое для сохранения, если пользователь ещё ни разу не
 # сохранял именованную тему (поле выбора темы пустое/без вариантов).
-CURRENT_THEME_FALLBACK_NAME = "Текущая"
+CURRENT_THEME_FALLBACK_NAME = "highlight.current_theme_fallback"
 
 
 class HighlightSettingsDialog(QDialog):
@@ -31,7 +32,7 @@ class HighlightSettingsDialog(QDialog):
 
     def __init__(self, highlighter: LuaSyntaxHighlighter, parent=None):
         super().__init__(parent)
-        self.setWindowTitle("Настройки подсветки синтаксиса")
+        self.setWindowTitle(t("highlight.settings_title"))
         self._highlighter = highlighter
         self._color_buttons: dict[str, QPushButton] = {}
         self._rows: dict[str, QWidget] = {}
@@ -40,10 +41,10 @@ class HighlightSettingsDialog(QDialog):
         for key, label in self._highlighter.all_categories():
             self._add_row(key, label)
 
-        add_group_button = QPushButton("Добавить группу…", self)
+        add_group_button = QPushButton(t("highlight.add_group"), self)
         add_group_button.clicked.connect(self._add_group)
 
-        reset_button = QPushButton("Сбросить к заводским настройкам…", self)
+        reset_button = QPushButton(t("highlight.reset_defaults"), self)
         reset_button.clicked.connect(self._reset_defaults)
 
         actions_layout = QHBoxLayout()
@@ -54,11 +55,11 @@ class HighlightSettingsDialog(QDialog):
         self.theme_combo.setEditable(True)
         self._reload_theme_combo()
 
-        save_theme_button = QPushButton("Сохранить в тему", self)
+        save_theme_button = QPushButton(t("highlight.save_to_theme"), self)
         save_theme_button.clicked.connect(self._save_to_theme)
 
         save_row = QHBoxLayout()
-        save_row.addWidget(QLabel("Тема:", self))
+        save_row.addWidget(QLabel(t("highlight.theme_label"), self))
         save_row.addWidget(self.theme_combo, stretch=1)
         save_row.addWidget(save_theme_button)
 
@@ -77,7 +78,7 @@ class HighlightSettingsDialog(QDialog):
         row_layout = QHBoxLayout(row)
         row_layout.setContentsMargins(0, 0, 0, 0)
 
-        label_widget = QLabel(label, row)
+        label_widget = QLabel(translate_group_label(label), row)
         label_widget.setMinimumWidth(160)
         row_layout.addWidget(label_widget)
 
@@ -90,11 +91,11 @@ class HighlightSettingsDialog(QDialog):
         # У групп "параметры функций" нет списка слов/паттерна для правки —
         # только цвет (уже есть кнопка выше) и удаление.
         if self._highlighter.is_word_group(key) or self._highlighter.is_pattern_group(key):
-            edit_button = QPushButton("Изменить…", row)
+            edit_button = QPushButton(t("highlight.edit"), row)
             edit_button.clicked.connect(lambda _checked=False, k=key: self._edit_group(k))
             row_layout.addWidget(edit_button)
 
-        delete_button = QPushButton("Удалить", row)
+        delete_button = QPushButton(t("highlight.delete"), row)
         delete_button.clicked.connect(lambda _checked=False, k=key: self._delete_group(k))
         row_layout.addWidget(delete_button)
 
@@ -110,7 +111,7 @@ class HighlightSettingsDialog(QDialog):
         self._color_buttons.pop(key, None)
 
     def _pick_color(self, key: str) -> None:
-        color = QColorDialog.getColor(self._highlighter.color_for(key), self, "Выберите цвет")
+        color = QColorDialog.getColor(self._highlighter.color_for(key), self, t("highlight.pick_color"))
         if color.isValid():
             self._highlighter.set_color(key, color)
             self._refresh_color_button(key)
@@ -139,8 +140,8 @@ class HighlightSettingsDialog(QDialog):
     def _edit_word_group(self, key: str) -> None:
         dialog = AddHighlightGroupDialog(
             self,
-            title="Изменить группу подсветки",
-            name=self._highlighter.label_for(key),
+            title=t("highlight.edit_group_title"),
+            name=translate_group_label(self._highlighter.label_for(key)),
             keywords=self._highlighter.words_for(key),
             color=self._highlighter.color_for(key),
         )
@@ -154,8 +155,8 @@ class HighlightSettingsDialog(QDialog):
     def _edit_pattern_group(self, key: str) -> None:
         dialog = EditPatternGroupDialog(
             self,
-            title="Изменить группу подсветки",
-            name=self._highlighter.label_for(key),
+            title=t("highlight.edit_group_title"),
+            name=translate_group_label(self._highlighter.label_for(key)),
             pattern=self._highlighter.pattern_for(key),
             color=self._highlighter.color_for(key),
         )
@@ -167,7 +168,7 @@ class HighlightSettingsDialog(QDialog):
                 key, dialog.group_name(), dialog.pattern(), dialog.color()
             )
         except ValueError as error:
-            QMessageBox.warning(self, "Регулярное выражение", str(error))
+            QMessageBox.warning(self, t("highlight.regex_error_title"), str(error))
             return
 
         self._remove_row(key)
@@ -176,8 +177,8 @@ class HighlightSettingsDialog(QDialog):
     def _delete_group(self, key: str) -> None:
         answer = QMessageBox.question(
             self,
-            "Удалить группу подсветки",
-            f"Удалить группу «{self._highlighter.label_for(key)}»?",
+            t("highlight.delete_group_title"),
+            t("highlight.delete_group_question", name=translate_group_label(self._highlighter.label_for(key))),
         )
         if answer != QMessageBox.StandardButton.Yes:
             return
@@ -188,8 +189,8 @@ class HighlightSettingsDialog(QDialog):
     def _reset_defaults(self) -> None:
         answer = QMessageBox.question(
             self,
-            "Сброс настроек подсветки",
-            "Вернуть стартовый набор групп подсветки? Все изменения и добавленные группы будут потеряны.",
+            t("highlight.reset_title"),
+            t("highlight.reset_question"),
         )
         if answer != QMessageBox.StandardButton.Yes:
             return
@@ -208,16 +209,16 @@ class HighlightSettingsDialog(QDialog):
         if active and active in themes:
             self.theme_combo.setCurrentText(active)
         elif not themes:
-            self.theme_combo.setCurrentText(CURRENT_THEME_FALLBACK_NAME)
+            self.theme_combo.setCurrentText(t(CURRENT_THEME_FALLBACK_NAME))
 
     def _save_to_theme(self) -> None:
         """Сохраняет текущие настройки подсветки в тему, выбранную в выпадающем
         списке (можно выбрать существующую или ввести название новой)."""
-        name = self.theme_combo.currentText().strip() or CURRENT_THEME_FALLBACK_NAME
+        name = self.theme_combo.currentText().strip() or t(CURRENT_THEME_FALLBACK_NAME)
 
         theme = theme_manager.load_theme(name) if name in theme_manager.list_themes() else theme_manager.load_active_theme()
         theme["highlighter"] = self._highlighter.to_theme_dict()
         theme_manager.save_theme(name, theme)
         theme_manager.set_active_theme_name(name)
         self._reload_theme_combo()
-        QMessageBox.information(self, "Сохранить в тему", f"Настройки подсветки сохранены в тему «{name}».")
+        QMessageBox.information(self, t("highlight.save_to_theme"), t("highlight.saved_to_theme", name=name))

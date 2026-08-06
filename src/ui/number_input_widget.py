@@ -19,6 +19,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from src.i18n import t
 from src.ui.app_icons import app_icon
 from src.ui.input_sources import NumberSource
 
@@ -96,7 +97,7 @@ class NumberInputWidget(QWidget):
         settings_button.setIcon(app_icon("settings"))
         settings_button.setIconSize(QSize(18, 18))
         settings_button.setFixedSize(34, 34)
-        settings_button.setToolTip("Настройки")
+        settings_button.setToolTip(t("common.settings"))
         settings_button.clicked.connect(self.settingsRequested)
         layout.addWidget(settings_button)
 
@@ -105,7 +106,7 @@ class NumberInputWidget(QWidget):
         delete_button.setIcon(app_icon("delete"))
         delete_button.setIconSize(QSize(18, 18))
         delete_button.setFixedSize(34, 34)
-        delete_button.setToolTip("Удалить")
+        delete_button.setToolTip(t("common.delete"))
         delete_button.clicked.connect(self.deleteRequested)
         layout.addWidget(delete_button)
 
@@ -189,7 +190,7 @@ class NumberInputSettingsDialog(QDialog):
     def __init__(self, source: NumberSource, parent: QWidget | None = None):
         super().__init__(parent)
         self.source = source
-        self.setWindowTitle(f"Настройки канала {source.channel}")
+        self.setWindowTitle(t("input.channel_settings_title", channel=source.channel))
         self.setMinimumWidth(320)
 
         form = QFormLayout(self)
@@ -197,22 +198,22 @@ class NumberInputSettingsDialog(QDialog):
         self.min_spin = QDoubleSpinBox(self)
         self.min_spin.setRange(-1_000_000, 1_000_000)
         self.min_spin.setDecimals(3)
-        form.addRow("Минимум:", self.min_spin)
+        form.addRow(t("input.minimum"), self.min_spin)
 
         self.max_spin = QDoubleSpinBox(self)
         self.max_spin.setRange(-1_000_000, 1_000_000)
         self.max_spin.setDecimals(3)
-        form.addRow("Максимум:", self.max_spin)
+        form.addRow(t("input.maximum"), self.max_spin)
 
         self.step_spin = QDoubleSpinBox(self)
         self.step_spin.setRange(0.000001, 1_000_000)
         self.step_spin.setDecimals(6)
-        form.addRow("Шаг:", self.step_spin)
+        form.addRow(t("input.step"), self.step_spin)
 
-        self.exact_check = QCheckBox("Точное значение (спинбокс вместо слайдера)", self)
+        self.exact_check = QCheckBox(t("input.exact_check"), self)
         form.addRow(self.exact_check)
 
-        self.oscillate_check = QCheckBox("Осциллирующее значение (min→max→min)", self)
+        self.oscillate_check = QCheckBox(t("input.oscillate_check"), self)
         form.addRow(self.oscillate_check)
 
         buttons = QDialogButtonBox(
@@ -237,7 +238,7 @@ class NumberInputSettingsDialog(QDialog):
         minimum = self.min_spin.value()
         maximum = self.max_spin.value()
         if minimum >= maximum:
-            QMessageBox.warning(self, "Настройки", "Минимум должен быть меньше максимума.")
+            QMessageBox.warning(self, t("input.settings_title"), t("input.min_max_warning"))
             return
         self.source.minimum = minimum
         self.source.maximum = maximum

@@ -15,6 +15,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from src.i18n import t
 from src.ui import theme_manager
 from src.ui.fonts import load_bundled_fonts
 from src.ui.lua_syntax_highlighter import LuaSyntaxHighlighter
@@ -35,7 +36,7 @@ class ThemeSettingsDialog(QDialog):
 
     def __init__(self, app: QApplication, highlighter: LuaSyntaxHighlighter, console_dock=None, parent=None):
         super().__init__(parent)
-        self.setWindowTitle("Внешний вид программы")
+        self.setWindowTitle(t("theme_settings.title"))
         self.resize(480, 600)
         self._app = app
         self._highlighter = highlighter
@@ -50,10 +51,10 @@ class ThemeSettingsDialog(QDialog):
         fields_layout = QVBoxLayout(fields_widget)
 
         font_choices = sorted(set(load_bundled_fonts()) | set(FALLBACK_FONT_CHOICES))
-        fields_layout.addWidget(QLabel("<b>Шрифты</b>", fields_widget))
-        for key, label in FONT_FIELDS:
+        fields_layout.addWidget(QLabel(f"<b>{t('theme_settings.fonts')}</b>", fields_widget))
+        for key, label_key in FONT_FIELDS:
             row = QHBoxLayout()
-            row.addWidget(QLabel(label, fields_widget))
+            row.addWidget(QLabel(t(label_key), fields_widget))
             combo = QComboBox(fields_widget)
             combo.setEditable(True)
             combo.addItems(font_choices)
@@ -63,13 +64,13 @@ class ThemeSettingsDialog(QDialog):
             row.addWidget(combo, stretch=1)
             fields_layout.addLayout(row)
 
-        for key, label in THEME_FIELDS:
+        for key, label_key in THEME_FIELDS:
             if key is None:
-                header = QLabel(f"<b>{label}</b>", fields_widget)
+                header = QLabel(f"<b>{t(label_key)}</b>", fields_widget)
                 fields_layout.addWidget(header)
                 continue
             row = QHBoxLayout()
-            row.addWidget(QLabel(label, fields_widget))
+            row.addWidget(QLabel(t(label_key), fields_widget))
             button = QPushButton(fields_widget)
             button.clicked.connect(lambda _checked=False, k=key: self._pick_color(k))
             self._buttons[key] = button
@@ -82,28 +83,28 @@ class ThemeSettingsDialog(QDialog):
 
         self.theme_combo = QComboBox(self)
         self._reload_theme_list()
-        load_button = QPushButton("Загрузить", self)
+        load_button = QPushButton(t("theme_settings.load"), self)
         load_button.clicked.connect(self._load_selected)
-        delete_button = QPushButton("Удалить", self)
+        delete_button = QPushButton(t("theme_settings.delete"), self)
         delete_button.clicked.connect(self._delete_selected)
 
         saved_row = QHBoxLayout()
-        saved_row.addWidget(QLabel("Сохранённые темы:", self))
+        saved_row.addWidget(QLabel(t("theme_settings.saved_themes"), self))
         saved_row.addWidget(self.theme_combo, stretch=1)
         saved_row.addWidget(load_button)
         saved_row.addWidget(delete_button)
 
         self.name_edit = QLineEdit(self)
         self.name_edit.setText(theme_manager.get_active_theme_name() or "")
-        self.name_edit.setPlaceholderText("Название темы")
-        save_button = QPushButton("Сохранить как…", self)
+        self.name_edit.setPlaceholderText(t("theme_settings.name_placeholder"))
+        save_button = QPushButton(t("theme_settings.save_as"), self)
         save_button.clicked.connect(self._save_as)
 
         save_row = QHBoxLayout()
         save_row.addWidget(self.name_edit, stretch=1)
         save_row.addWidget(save_button)
 
-        reset_button = QPushButton("Сбросить к стандартной", self)
+        reset_button = QPushButton(t("theme_settings.reset_default"), self)
         reset_button.clicked.connect(self._reset_default)
 
         close_buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close, self)
@@ -118,7 +119,7 @@ class ThemeSettingsDialog(QDialog):
         outer.addWidget(close_buttons)
 
     def _pick_color(self, key: str) -> None:
-        color = QColorDialog.getColor(QColor(self._theme.get(key, DEFAULT_THEME[key])), self, "Выберите цвет")
+        color = QColorDialog.getColor(QColor(self._theme.get(key, DEFAULT_THEME[key])), self, t("highlight.pick_color"))
         if color.isValid():
             self._theme[key] = color.name()
             self._refresh_button(key)
@@ -156,7 +157,7 @@ class ThemeSettingsDialog(QDialog):
     def _save_as(self) -> None:
         name = self.name_edit.text().strip()
         if not name:
-            QMessageBox.warning(self, "Сохранение темы", "Укажите название темы.")
+            QMessageBox.warning(self, t("theme_settings.save_title"), t("theme_settings.name_required"))
             return
 
         theme_to_save = dict(self._theme)
@@ -168,7 +169,7 @@ class ThemeSettingsDialog(QDialog):
         index = self.theme_combo.findText(name)
         if index >= 0:
             self.theme_combo.setCurrentIndex(index)
-        QMessageBox.information(self, "Сохранение темы", f"Тема «{name}» сохранена и активирована.")
+        QMessageBox.information(self, t("theme_settings.save_title"), t("theme_settings.saved", name=name))
 
     def _load_selected(self) -> None:
         name = self.theme_combo.currentText()
@@ -190,7 +191,7 @@ class ThemeSettingsDialog(QDialog):
         if not name:
             return
 
-        answer = QMessageBox.question(self, "Удаление темы", f"Удалить тему «{name}»?")
+        answer = QMessageBox.question(self, t("theme_settings.delete_title"), t("theme_settings.delete_question", name=name))
         if answer != QMessageBox.StandardButton.Yes:
             return
 

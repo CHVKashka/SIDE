@@ -4,6 +4,8 @@ from dataclasses import dataclass
 from PyQt6.QtCore import QRegularExpression
 from PyQt6.QtGui import QColor, QFont, QSyntaxHighlighter, QTextCharFormat, QTextDocument
 
+from src.i18n import t
+
 LUA_KEYWORDS = (
     "and", "break", "do", "else", "elseif", "end", "false", "for",
     "function", "goto", "if", "in", "local", "nil", "not", "or",
@@ -18,6 +20,32 @@ LUA_OPERATORS = ("==", "~=", "<=", ">=", "..", "<", ">", "=", "+", "-", "*", "/"
 # MainWindow автоматически при включении/отключении библиотек.
 LIBRARY_GROUP_LABEL = "Библиотеки"
 LIBRARY_DEFAULT_COLOR = "#4CAF50"
+
+# Перевод подписей встроенных групп подсветки. Подписи хранятся в теме как
+# есть (русские дефолтные или введённые пользователем), поэтому переводятся
+# по точному совпадению со стартовой подписью; пользовательские имена —
+# это данные пользователя, они не переводятся.
+GROUP_LABEL_KEYS: dict[str, str] = {
+    "Ключевые слова": "syntax.keyword",
+    "Операторы": "syntax.operators",
+    "Числа": "syntax.numbers",
+    "Строки": "syntax.strings",
+    "Вызовы функций": "syntax.function_calls",
+    "Параметры функций": "syntax.parameters",
+    "Дебаг функции": "syntax.debug_functions",
+    "Точки входа": "syntax.entry_points",
+    "Ключевые функции": "syntax.key_functions",
+    "Ввод/вывод number": "syntax.io_number",
+    "Ввод/вывод bool": "syntax.io_bool",
+    "Комментарии": "syntax.comments",
+    LIBRARY_GROUP_LABEL: "syntax.libraries",
+}
+
+
+def translate_group_label(label: str) -> str:
+    """Переводит подпись группы подсветки для показа в UI."""
+    key = GROUP_LABEL_KEYS.get(label)
+    return t(key) if key else label
 
 # Находит список параметров любого объявления функции: `function name(...)`,
 # `function tbl.method(...)`, `function tbl:method(...)`, `function(...)`
@@ -176,9 +204,9 @@ class LuaSyntaxHighlighter(QSyntaxHighlighter):
         """Добавляет новую словарную группу по списку ключевых слов/символов."""
         words = [word for word in words if word.strip()]
         if not label.strip():
-            raise ValueError("Название группы не может быть пустым")
+            raise ValueError(t("highlight.group.name_required"))
         if not words:
-            raise ValueError("Нужно указать хотя бы одно ключевое слово")
+            raise ValueError(t("highlight.group.keywords_required"))
 
         key = self._unique_key(label)
         self._formats[key] = self._make_format(color.name())
@@ -194,9 +222,9 @@ class LuaSyntaxHighlighter(QSyntaxHighlighter):
         """Переименовывает/правит словарную группу. Возвращает (возможно новый) ключ."""
         words = [word for word in words if word.strip()]
         if not label.strip():
-            raise ValueError("Название группы не может быть пустым")
+            raise ValueError(t("highlight.group.name_required"))
         if not words:
-            raise ValueError("Нужно указать хотя бы одно ключевое слово")
+            raise ValueError(t("highlight.group.keywords_required"))
 
         new_label = label.strip()
         new_key = key if new_label == self._labels[key] else self._unique_key(new_label, exclude=key)
@@ -217,12 +245,12 @@ class LuaSyntaxHighlighter(QSyntaxHighlighter):
         """Переименовывает/правит группу по регулярному выражению. Возвращает (возможно новый) ключ."""
         pattern = pattern.strip()
         if not label.strip():
-            raise ValueError("Название группы не может быть пустым")
+            raise ValueError(t("highlight.group.name_required"))
         if not pattern:
-            raise ValueError("Регулярное выражение не может быть пустым")
+            raise ValueError(t("highlight.group.pattern_required"))
         regex = QRegularExpression(pattern)
         if not regex.isValid():
-            raise ValueError(f"Некорректное регулярное выражение: {regex.errorString()}")
+            raise ValueError(t("highlight.group.pattern_invalid_detail", error=regex.errorString()))
 
         new_label = label.strip()
         new_key = key if new_label == self._labels[key] else self._unique_key(new_label, exclude=key)

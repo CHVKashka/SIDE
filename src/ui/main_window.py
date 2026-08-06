@@ -5,6 +5,7 @@ from pathlib import Path
 from PyQt6.QtCore import Qt, QTimer
 from PyQt6.QtGui import QColor, QIcon, QKeySequence
 from PyQt6.QtWidgets import (
+    QActionGroup,
     QApplication,
     QFileDialog,
     QInputDialog,
@@ -20,6 +21,7 @@ from PyQt6.QtWidgets import (
 
 from engine.simulator_network import SimulatorNetwork, compute_active_connections
 from src import libraries, recent_projects
+from src.i18n import available_languages, get_language, set_language, t
 from src.modules.connections_dock import ConnectionsDock
 from src.modules.editor_dock import EditorDock
 from src.modules.input_dock import InputDock
@@ -55,79 +57,17 @@ ICON_RESUME = ICONS_DIR / "resume_24dp_E3E3E3_FILL0_wght400_GRAD0_opsz24.svg"
 SIMULATION_TICKS_PER_SECOND = 60
 SIMULATION_TICK_MS = -(-1000 // SIMULATION_TICKS_PER_SECOND)  # 17 мс
 
-# Справочная информация по модулям (докам) для меню «Справка».
+# Справочная информация по модулям (докам) для меню «Справка»: пары ключей
+# (заголовок, текст) для перевода через `t()`.
 MODULE_HELP = (
-    (
-        "Дерево проекта",
-        "Список `.lua`-файлов открытого проекта. Двойной клик по файлу "
-        "открывает его в редакторе.\n\n"
-        "Все действия — в контекстном меню (ПКМ): «Добавить файл» — новая "
-        "запись в проект, «Переименовать» и «Удалить» — операции над файлом "
-        "под курсором. Точка «•» у имени отмечает несохранённые изменения.",
-    ),
-    (
-        "Библиотеки",
-        "Личные наборы Lua-функций, хранящиеся отдельно от проекта (по одному "
-        "`.lua`-файлу на библиотеку).\n\n"
-        "Галочка «Использовать» включает функции библиотеки в автонабор "
-        "редактора и подсвечивает их зелёным в файлах проекта. «Применить» "
-        "вставляет использованные функции в текущий файл, «Отключить» убирает "
-        "вставленный блок.\n\n"
-        "Действия — в контекстном меню (ПКМ): «Создать», «Открыть», "
-        "«Применить», «Отключить», «Переименовать», «Удалить».",
-    ),
-    (
-        "Редактор",
-        "Редактор Lua-кода с подсветкой синтаксиса и автонабором.\n\n"
-        "Поиск по документу — кнопка «Поиск» или Ctrl+F. Внизу — счётчик "
-        "символов (лимит файла микроконтроллера — 8192).\n\n"
-        "«Сжать» с выбранным режимом минификации создаёт файл «<имя>_minify.lua» "
-        "с сжатым кодом рядом с исходным (исходник не меняется).",
-    ),
-    (
-        "Консоль",
-        "Вывод `print()` и ошибок исполнения скриптов. Ошибки — красным, "
-        "сообщения о паузе — оранжевым.\n\n"
-        "«Лимит строк» ограничивает число хранимых строк, «Автопрокрутка» "
-        "следует за последней строкой. Поиск по содержимому — кнопка «Поиск» "
-        "или Ctrl+F (совпадения подсвечиваются, текущее — ярче).",
-    ),
-    (
-        "Вывод",
-        "Каналы вывода (`output.setBool`/`output.setNumber`) — вкладки "
-        "Number и Boolean с карточками каналов, обновляются симулятором "
-        "каждый тик.\n\n"
-        "Карточка канала появляется, только когда скрипт реально записал "
-        "канал (`output.setNumber`/`output.setBool`), и держит последнее "
-        "значение.\n\n"
-        "«Транслировать выход» направляет каналы в другие файлы проекта: "
-        "«не отправлять», «во все» или в выбранные файлы. Кнопки выбора "
-        "задают номера транслируемых числовых/логических каналов.",
-    ),
-    (
-        "Ввод",
-        "Каналы ввода (`input.getBool`/`input.getNumber`).\n\n"
-        "Вкладки Number и Boolean: дропдаун канала и «Добавить», ниже "
-        "скроллится список карточек источников (точные значения, осцилляция, "
-        "кнопки с хоткеями). Верхняя панель — приём каналов из других файлов "
-        "проекта.",
-    ),
-    (
-        "Монитор",
-        "Превью экрана Stormworks-микроконтроллера (`screen.*`).\n\n"
-        "«Размер» — стандартные блочные размеры игры (1 блок = 32px), "
-        "применяется к следующему запуску симуляции. Масштаб превью — кнопки "
-        "−/100%/+ или Ctrl+колесо; граница разрешения обведена красным.",
-    ),
-    (
-        "Связи файлов",
-        "Граф связей файлов проекта: узлы — lua-файлы, стрелки — реально "
-        "работающие связи трансляции/приёма каналов (когда обе стороны "
-        "согласны). На стрелке — число транслируемых числовых/логических "
-        "каналов.\n\n"
-        "Колесо мыши — зум, перетаскивание левой кнопкой — перемещение "
-        "холста.",
-    ),
+    ("help.project_tree.title", "help.project_tree.text"),
+    ("help.libraries.title", "help.libraries.text"),
+    ("help.editor.title", "help.editor.text"),
+    ("help.console.title", "help.console.text"),
+    ("help.output.title", "help.output.text"),
+    ("help.input.title", "help.input.text"),
+    ("help.monitor.title", "help.monitor.text"),
+    ("help.connections.title", "help.connections.text"),
 )
 
 
@@ -199,13 +139,14 @@ class MainWindow(QMainWindow):
         self._refresh_library_completions_and_highlight()
 
     def _setup_toolbar(self) -> None:
-        self.toolbar = QToolBar("Основная панель", self)
+        self.toolbar = QToolBar(t("toolbar.main"), self)
         self.toolbar.setMovable(False)
         self.toolbar.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextOnly)
         self.addToolBar(Qt.ToolBarArea.TopToolBarArea, self.toolbar)
 
         self._setup_file_menu()
         self._setup_view_menu()
+        self._setup_settings_menu()
         self._setup_help_menu()
 
         # Растягивающийся спейсер отодвигает кнопки запуска в правый край тулбара.
@@ -216,14 +157,14 @@ class MainWindow(QMainWindow):
         self._setup_run_controls()
 
     def _setup_file_menu(self) -> None:
-        file_menu = QMenu("Файл", self)
+        file_menu = QMenu(t("menu.file"), self)
 
-        new_project_action = file_menu.addAction("Новый проект…")
+        new_project_action = file_menu.addAction(t("menu.new_project"))
         new_project_action.triggered.connect(self._new_project)
-        open_project_action = file_menu.addAction("Открыть проект…")
+        open_project_action = file_menu.addAction(t("menu.open_project"))
         open_project_action.triggered.connect(self._open_project)
 
-        self.recent_menu = file_menu.addMenu("Недавние…")
+        self.recent_menu = file_menu.addMenu(t("menu.recent"))
         file_menu.aboutToShow.connect(self._refresh_recent_menu)
 
         file_menu.addSeparator()
@@ -233,75 +174,106 @@ class MainWindow(QMainWindow):
         # также добавлены напрямую в окно (self.addAction), а не только в
         # это меню — иначе горячие клавиши не работали бы, пока меню закрыто:
         # меню открывается только из кнопки на тулбаре, а не через QMenuBar.
-        save_file_action = file_menu.addAction("Сохранить файл")
+        save_file_action = file_menu.addAction(t("menu.save_file"))
         save_file_action.setShortcut(QKeySequence.StandardKey.Save)
         save_file_action.triggered.connect(self._save_current_file)
         self.addAction(save_file_action)
 
-        save_project_action = file_menu.addAction("Сохранить проект")
+        save_project_action = file_menu.addAction(t("menu.save_project"))
         save_project_action.setShortcut(QKeySequence("Ctrl+Shift+S"))
         save_project_action.triggered.connect(self._save_project)
         self.addAction(save_project_action)
 
-        save_as_action = file_menu.addAction("Сохранить как…")
+        save_as_action = file_menu.addAction(t("menu.save_as"))
         save_as_action.triggered.connect(self._save_file_as)
 
         file_menu.addSeparator()
 
-        add_file_action = file_menu.addAction("Добавить файл в проект…")
+        add_file_action = file_menu.addAction(t("menu.add_file_to_project"))
         add_file_action.triggered.connect(self._add_file_to_project)
 
         file_menu.addSeparator()
 
-        exit_action = file_menu.addAction("Выход")
+        exit_action = file_menu.addAction(t("menu.exit"))
         exit_action.triggered.connect(self.close)
 
         file_button = QToolButton(self.toolbar)
         file_button.setIcon(_icon(ICON_MENU))
         file_button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly)
-        file_button.setToolTip("Файл")
+        file_button.setToolTip(t("menu.tooltip.file"))
         file_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         file_button.setMenu(file_menu)
         self.toolbar.addWidget(file_button)
 
     def _setup_view_menu(self) -> None:
-        self.view_menu = QMenu("Вид", self)
+        self.view_menu = QMenu(t("menu.view"), self)
 
-        themes_menu = self.view_menu.addMenu("Темы")
-        appearance_action = themes_menu.addAction("Внешний вид…")
+        themes_menu = self.view_menu.addMenu(t("menu.view.themes"))
+        appearance_action = themes_menu.addAction(t("menu.view.appearance"))
         appearance_action.triggered.connect(self._open_theme_settings)
-        highlight_action = themes_menu.addAction("Настройки синтаксиса…")
+        highlight_action = themes_menu.addAction(t("menu.view.syntax"))
         highlight_action.triggered.connect(self._open_highlight_settings)
 
         self.view_menu.addSeparator()
 
-        reset_layout_action = self.view_menu.addAction("Восстановить стандартное расположение")
+        reset_layout_action = self.view_menu.addAction(t("menu.view.reset_layout"))
         reset_layout_action.triggered.connect(self._arrange_docks_standard)
 
         self.view_menu.addSeparator()
 
         view_button = QToolButton(self.toolbar)
-        view_button.setText("Вид")
+        view_button.setText(t("menu.view"))
         view_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         view_button.setMenu(self.view_menu)
         self.toolbar.addWidget(view_button)
 
+    def _setup_settings_menu(self) -> None:
+        settings_menu = QMenu(t("menu.settings"), self)
+
+        language_menu = settings_menu.addMenu(t("menu.settings.language"))
+        self._language_actions: dict[str, object] = {}
+        language_group = QActionGroup(self)
+        language_group.setExclusive(True)
+        current_code = get_language()
+        for lang in available_languages():
+            action = language_menu.addAction(lang["name"])
+            action.setCheckable(True)
+            action.setChecked(lang["code"] == current_code)
+            action.setData(lang["code"])
+            language_group.addAction(action)
+            self._language_actions[lang["code"]] = action
+        language_group.triggered.connect(self._on_language_selected)
+
+        settings_button = QToolButton(self.toolbar)
+        settings_button.setText(t("menu.settings"))
+        settings_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        settings_button.setMenu(settings_menu)
+        self.toolbar.addWidget(settings_button)
+
+    def _on_language_selected(self, action) -> None:
+        code = str(action.data())
+        if code != get_language():
+            set_language(code)
+            QMessageBox.information(self, t("menu.settings.language"), t("msg.language.restart"))
+
     def _setup_help_menu(self) -> None:
-        help_menu = QMenu("Справка", self)
-        for title, text in MODULE_HELP:
+        help_menu = QMenu(t("menu.help"), self)
+        for title_key, text_key in MODULE_HELP:
+            title = t(title_key)
+            text = t(text_key)
             action = help_menu.addAction(title)
             action.triggered.connect(
-                lambda _checked=False, t=title, x=text: self._show_module_help(t, x)
+                lambda _checked=False, _title=title, _text=text: self._show_module_help(_title, _text)
             )
 
         help_button = QToolButton(self.toolbar)
-        help_button.setText("Справка")
+        help_button.setText(t("menu.help"))
         help_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         help_button.setMenu(help_menu)
         self.toolbar.addWidget(help_button)
 
     def _show_module_help(self, title: str, text: str) -> None:
-        QMessageBox.about(self, f"Справка — {title}", text)
+        QMessageBox.about(self, t("menu.help.about", title=title), text)
 
     def _open_highlight_settings(self) -> None:
         dialog = HighlightSettingsDialog(self.editor_dock.highlighter, self)
@@ -314,15 +286,15 @@ class MainWindow(QMainWindow):
     def _setup_run_controls(self) -> None:
         # Слева от кнопки запуска — текущая скорость исполнения скрипта
         # (фактически замеренное число тиков в секунду).
-        self.speed_label = QLabel("Скорость: —", self.toolbar)
-        self.speed_label.setToolTip(f"Скорость исполнения скрипта (максимум {SIMULATION_TICKS_PER_SECOND} тик/с)")
+        self.speed_label = QLabel(t("run.speed_idle"), self.toolbar)
+        self.speed_label.setToolTip(t("run.speed_tooltip", max=SIMULATION_TICKS_PER_SECOND))
         self.toolbar.addWidget(self.speed_label)
 
         self.run_button = QToolButton(self.toolbar)
         self.run_button.setObjectName("runButton")
         self.run_button.setIcon(_icon(ICON_PLAY))
         self.run_button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly)
-        self.run_button.setToolTip("Запуск")
+        self.run_button.setToolTip(t("run.start"))
         self.run_button.setCheckable(True)
         self.run_button.toggled.connect(self._on_run_toggled)
         self.toolbar.addWidget(self.run_button)
@@ -331,7 +303,7 @@ class MainWindow(QMainWindow):
         self.pause_button.setObjectName("pauseButton")
         self.pause_button.setIcon(_icon(ICON_PAUSE))
         self.pause_button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly)
-        self.pause_button.setToolTip("Пауза")
+        self.pause_button.setToolTip(t("run.pause"))
         self.pause_button.setCheckable(True)
         self.pause_button.setEnabled(False)
         self.pause_button.toggled.connect(self._on_pause_toggled)
@@ -346,7 +318,7 @@ class MainWindow(QMainWindow):
 
     def _on_run_toggled(self, checked: bool) -> None:
         self.run_button.setIcon(_icon(ICON_STOP if checked else ICON_PLAY))
-        self.run_button.setToolTip("Остановить" if checked else "Запуск")
+        self.run_button.setToolTip(t("run.stop") if checked else t("run.start"))
         if checked:
             self._start_simulation()
         else:
@@ -354,15 +326,15 @@ class MainWindow(QMainWindow):
 
     def _on_pause_toggled(self, checked: bool) -> None:
         self.pause_button.setIcon(_icon(ICON_RESUME if checked else ICON_PAUSE))
-        self.pause_button.setToolTip("Продолжить" if checked else "Пауза")
+        self.pause_button.setToolTip(t("run.resume") if checked else t("run.pause"))
         if self._network is None:
             return
         if checked:
             self._sim_timer.stop()
-            self.console_dock.append_pause("Симуляция приостановлена.")
+            self.console_dock.append_pause(t("run.sim_paused"))
         else:
             self._sim_timer.start()
-            self.console_dock.append_pause("Симуляция продолжена.")
+            self.console_dock.append_pause(t("run.sim_resumed"))
 
     def _start_simulation(self) -> None:
         if self.project is None or self.current_file_name is None:
@@ -394,17 +366,17 @@ class MainWindow(QMainWindow):
         self.pause_button.setChecked(False)
         self._tick_window_start = time.monotonic()
         self._tick_window_count = 0
-        self.speed_label.setText("Скорость: 0 тик/с")
+        self.speed_label.setText(t("run.speed_value", value=0))
         self._sim_timer.start()
-        self._log_console("Симуляция запущена.")
+        self._log_console(t("run.sim_started"))
 
     def _stop_simulation(self) -> None:
         self._sim_timer.stop()
         self._network = None
         self.pause_button.setEnabled(False)
         self.pause_button.setChecked(False)
-        self.speed_label.setText("Скорость: —")
-        self._log_console("Симуляция остановлена.")
+        self.speed_label.setText(t("run.speed_idle"))
+        self._log_console(t("run.sim_stopped"))
 
     def _simulation_tick(self) -> None:
         network = self._network
@@ -439,13 +411,13 @@ class MainWindow(QMainWindow):
         ticks_per_second = min(self._tick_window_count / elapsed, SIMULATION_TICKS_PER_SECOND)
         self._tick_window_count = 0
         self._tick_window_start = time.monotonic()
-        self.speed_label.setText(f"Скорость: {ticks_per_second:.0f} тик/с")
+        self.speed_label.setText(t("run.speed_value", value=f"{ticks_per_second:.0f}"))
 
     def _log_console(self, message: str) -> None:
         self.console_dock.append_message(message)
 
     def _log_console_error(self, message: str) -> None:
-        self.console_dock.append_error(f"[Ошибка] {message}")
+        self.console_dock.append_error(t("console.error", message=message))
         self.run_button.setChecked(False)
 
     def _log_network_print(self, filename: str, message: str) -> None:
@@ -455,7 +427,7 @@ class MainWindow(QMainWindow):
         """Ошибка одного файла сети не должна глушить остальные — сеть
         останавливается только если упал ИМЕННО текущий открытый файл
         (тот, что показывают доки)."""
-        self.console_dock.append_error(f"[Ошибка] [{filename}] {message}")
+        self.console_dock.append_error(t("console.error_file", filename=filename, message=message))
         if filename == self.current_file_name:
             self.run_button.setChecked(False)
 
@@ -476,7 +448,7 @@ class MainWindow(QMainWindow):
         self._update_editor_library_style()
 
     def _create_unsaved_project(self) -> None:
-        project = Project.new_unsaved()
+        project = Project.new_unsaved(name=t("project.unsaved_default_name"))
         self.project = project
         self.current_file_name = "main.lua"
         self._open_tabs = ["main.lua"]
@@ -492,24 +464,24 @@ class MainWindow(QMainWindow):
         """Проект — папка на диске: спрашиваем название, потом папку, куда
         её положить, и создаём/сохраняем сразу же (второй раз называть не
         придётся — дальше проект просто открывается по пути)."""
-        name, ok = QInputDialog.getText(self, "Новый проект", "Название проекта:")
+        name, ok = QInputDialog.getText(self, t("msg.new_project.title"), t("msg.new_project.prompt"))
         if not ok or not name.strip():
             return
         name = name.strip()
 
-        parent_str = QFileDialog.getExistingDirectory(self, "Новый проект — выберите папку")
+        parent_str = QFileDialog.getExistingDirectory(self, t("msg.new_project.select_folder"))
         if not parent_str:
             return
 
         path = Path(parent_str) / name
         if path.exists():
-            QMessageBox.warning(self, "Новый проект", f"Папка «{path}» уже существует.")
+            QMessageBox.warning(self, t("msg.new_project.title"), t("msg.new_project.exists", path=path))
             return
 
         try:
             project = Project.create(path, name)
         except OSError as error:
-            QMessageBox.warning(self, "Новый проект", f"Не удалось создать проект: {error}")
+            QMessageBox.warning(self, t("msg.new_project.title"), t("msg.new_project.failed", error=error))
             return
 
         self.project = project
@@ -525,7 +497,7 @@ class MainWindow(QMainWindow):
         self._refresh_routing_ui()
 
     def _open_project(self) -> None:
-        path_str = QFileDialog.getExistingDirectory(self, "Открыть проект")
+        path_str = QFileDialog.getExistingDirectory(self, t("msg.open_project.select_folder"))
         if not path_str:
             return
         self._open_project_path(Path(path_str))
@@ -535,7 +507,7 @@ class MainWindow(QMainWindow):
             project = Project.open(path)
         except (OSError, ValueError) as error:
             if not silent:
-                QMessageBox.warning(self, "Открыть проект", f"Не удалось открыть проект: {error}")
+                QMessageBox.warning(self, t("msg.open_project.title"), t("msg.open_project.failed", error=error))
             return False
 
         self.project = project
@@ -560,7 +532,7 @@ class MainWindow(QMainWindow):
         self.recent_menu.clear()
         recents = recent_projects.get_recent_projects()
         if not recents:
-            empty_action = self.recent_menu.addAction("(пусто)")
+            empty_action = self.recent_menu.addAction(t("msg.recent.empty"))
             empty_action.setEnabled(False)
             return
         for path in recents:
@@ -574,11 +546,13 @@ class MainWindow(QMainWindow):
         if self.project.path is not None:
             return True
 
-        name, ok = QInputDialog.getText(self, "Сохранить проект", "Название проекта:", text=self.project.name)
+        name, ok = QInputDialog.getText(
+            self, t("msg.save_project.title"), t("msg.save_project.prompt"), text=self.project.name
+        )
         if not ok or not name.strip():
             return False
 
-        parent_str = QFileDialog.getExistingDirectory(self, "Сохранить проект — выберите папку")
+        parent_str = QFileDialog.getExistingDirectory(self, t("msg.save_project.select_folder"))
         if not parent_str:
             return False
 
@@ -660,8 +634,8 @@ class MainWindow(QMainWindow):
         if prompt and self._is_tab_dirty(filename):
             answer = QMessageBox.question(
                 self,
-                "Сохранить файл",
-                f"Файл «{filename}» содержит несохранённые изменения. Сохранить перед закрытием?",
+                t("msg.save_file.question_title"),
+                t("msg.save_file.question", name=filename),
                 QMessageBox.StandardButton.Save
                 | QMessageBox.StandardButton.Discard
                 | QMessageBox.StandardButton.Cancel,
@@ -707,7 +681,7 @@ class MainWindow(QMainWindow):
         try:
             content = self.project.read_file(filename)
         except KeyError as error:
-            QMessageBox.warning(self, "Открыть файл", str(error))
+            QMessageBox.warning(self, t("msg.open_file.title"), str(error))
             return
 
         # Буфер редактора синхронизируется ПЕРЕД переключением — иначе
@@ -740,7 +714,7 @@ class MainWindow(QMainWindow):
         try:
             content = libraries.read_library(name)
         except (OSError, ValueError) as error:
-            QMessageBox.warning(self, "Открыть библиотеку", str(error))
+            QMessageBox.warning(self, t("msg.open_library.title"), str(error))
             return
 
         self._flush_current_buffer()
@@ -799,7 +773,7 @@ class MainWindow(QMainWindow):
             self._update_tab_markers()
             self._update_window_title()
             self._refresh_library_completions_and_highlight()
-            self._log_console(f"Библиотека «{self.current_file_name}» сохранена.")
+            self._log_console(t("msg.library_saved", name=self.current_file_name))
             return
 
         if self.project is None:
@@ -812,7 +786,7 @@ class MainWindow(QMainWindow):
         self.project_tree_dock.refresh(self.project)
         self._update_tab_markers()
         self._update_window_title()
-        self._log_console(f"Файл «{self.current_file_name}» сохранён.")
+        self._log_console(t("msg.file_saved", name=self.current_file_name))
 
     def _save_project(self) -> None:
         """Сохраняет весь проект: все файлы на диск + метаданные (project.json),
@@ -829,18 +803,18 @@ class MainWindow(QMainWindow):
         self.project_tree_dock.refresh(self.project)
         self._update_tab_markers()
         self._update_window_title()
-        self._log_console("Проект сохранён.")
+        self._log_console(t("msg.project_saved"))
 
     def _save_file_as(self) -> None:
         if self.project is None:
-            QMessageBox.information(self, "Сохранить как", "Сначала создайте или откройте проект.")
+            QMessageBox.information(self, t("msg.save_as.title"), t("msg.save_as.no_project"))
             return
         if self.current_file_name is None:
             return
 
         self._flush_current_buffer()
         name, ok = QInputDialog.getText(
-            self, "Сохранить как", "Имя файла (.lua):", text=self.current_file_name or "main.lua"
+            self, t("msg.save_as.title"), t("msg.save_as.prompt"), text=self.current_file_name or "main.lua"
         )
         if not ok or not name.strip():
             return
@@ -862,17 +836,17 @@ class MainWindow(QMainWindow):
 
     def _add_file_to_project(self) -> None:
         if self.project is None:
-            QMessageBox.information(self, "Добавить файл", "Сначала создайте или откройте проект.")
+            QMessageBox.information(self, t("msg.add_file.title"), t("msg.add_file.no_project"))
             return
 
-        name, ok = QInputDialog.getText(self, "Добавить файл", "Имя нового файла (.lua):")
+        name, ok = QInputDialog.getText(self, t("msg.add_file.title"), t("msg.add_file.prompt"))
         if not ok or not name.strip():
             return
 
         try:
             filename = self.project.add_file(name.strip())
         except ValueError as error:
-            QMessageBox.warning(self, "Добавить файл", str(error))
+            QMessageBox.warning(self, t("msg.add_file.title"), str(error))
             return
 
         if self.project.path is not None:
@@ -887,7 +861,7 @@ class MainWindow(QMainWindow):
         if self.project is None or self.current_file_name is None:
             return
         if self.current_file_name in self._library_tabs:
-            self._log_console("Сжатие доступно только для файлов проекта, не для библиотек.")
+            self._log_console(t("msg.minify.library_only"))
             return
 
         base = self.current_file_name[:-4] if self.current_file_name.lower().endswith(".lua") else self.current_file_name
@@ -902,20 +876,20 @@ class MainWindow(QMainWindow):
         recent_projects.add_recent_project(self.project.path)
         self.project_tree_dock.refresh(self.project)
         self._open_file(target)
-        self._log_console(f"Файл «{target}» создан ({len(minified)} из 8192 символов).")
+        self._log_console(t("msg.minify.created", name=target, used=len(minified)))
 
     def _remove_file_from_project(self, filename: str) -> None:
         if self.project is None:
             return
 
-        answer = QMessageBox.question(self, "Удалить файл", f"Удалить файл «{filename}» из проекта?")
+        answer = QMessageBox.question(self, t("msg.delete_file.title"), t("msg.delete_file.question", name=filename))
         if answer != QMessageBox.StandardButton.Yes:
             return
 
         try:
             self.project.remove_file(filename)
         except ValueError as error:
-            QMessageBox.warning(self, "Удалить файл", str(error))
+            QMessageBox.warning(self, t("msg.delete_file.title"), str(error))
             return
 
         if self.project.path is not None:
@@ -944,14 +918,14 @@ class MainWindow(QMainWindow):
         if self.project is None:
             return
         name, ok = QInputDialog.getText(
-            self, "Переименовать файл", "Новое имя файла (.lua):", text=old_name
+            self, t("msg.rename_file.title"), t("msg.rename_file.prompt"), text=old_name
         )
         if not ok or not name.strip():
             return
         try:
             real = self.project.rename_file(old_name, name.strip())
         except ValueError as error:
-            QMessageBox.warning(self, "Переименовать файл", str(error))
+            QMessageBox.warning(self, t("msg.rename_file.title"), str(error))
             return
 
         if self.project.path is not None:
@@ -965,13 +939,13 @@ class MainWindow(QMainWindow):
         self._sync_tabs()
         self._update_window_title()
         self._refresh_routing_ui()
-        self._log_console(f"Файл «{old_name}» переименован в «{real}».")
+        self._log_console(t("msg.file_renamed", old=old_name, new=real))
 
     def _update_window_title(self) -> None:
         if self.project is None:
             self.setWindowTitle("StormworksIDE")
             return
-        project_label = self.project.name if self.project.path is not None else f"{self.project.name} (не сохранён)"
+        project_label = self.project.name if self.project.path is not None else f"{self.project.name}{t('msg.unsaved_suffix')}"
         file_part = f" — {self.current_file_name}" if self.current_file_name else ""
         self.setWindowTitle(f"StormworksIDE — {project_label}{file_part}")
 
@@ -1082,31 +1056,31 @@ class MainWindow(QMainWindow):
             self._enabled_libraries.discard(name)
         self._save_enabled_libraries()
         self._refresh_library_completions_and_highlight()
-        self._log_console(f"Библиотека «{name}» {'используется' if enabled else 'отключена'}.")
+        self._log_console(t("msg.library_used", name=name) if enabled else t("msg.library_disabled", name=name))
 
     def _on_library_create_requested(self) -> None:
-        name, ok = QInputDialog.getText(self, "Новая библиотека", "Название библиотеки:")
+        name, ok = QInputDialog.getText(self, t("msg.new_library.title"), t("msg.new_library.prompt"))
         if not ok or not name.strip():
             return
         try:
             real = libraries.create_library(name.strip())
         except ValueError as error:
-            QMessageBox.warning(self, "Новая библиотека", str(error))
+            QMessageBox.warning(self, t("msg.new_library.title"), str(error))
             return
         self._refresh_libraries_dock()
         self._open_library(real)
-        self._log_console(f"Библиотека «{real}» создана.")
+        self._log_console(t("msg.library_created", name=real))
 
     def _on_library_rename_requested(self, old_name: str) -> None:
         name, ok = QInputDialog.getText(
-            self, "Переименовать библиотеку", "Новое название библиотеки:", text=old_name
+            self, t("msg.rename_library.title"), t("msg.rename_library.prompt"), text=old_name
         )
         if not ok or not name.strip():
             return
         try:
             real = libraries.rename_library(old_name, name.strip())
         except ValueError as error:
-            QMessageBox.warning(self, "Переименовать библиотеку", str(error))
+            QMessageBox.warning(self, t("msg.rename_library.title"), str(error))
             return
 
         if old_name in self._enabled_libraries:
@@ -1127,37 +1101,37 @@ class MainWindow(QMainWindow):
         self._refresh_library_completions_and_highlight()
         self._sync_tabs()
         self._update_window_title()
-        self._log_console(f"Библиотека «{old_name}» переименована в «{real}».")
+        self._log_console(t("msg.library_renamed", old=old_name, new=real))
 
     def _on_library_open_requested(self, name: str) -> None:
         self._open_library(name)
 
     def _on_library_apply_requested(self, name: str) -> None:
         if self.project is None:
-            QMessageBox.information(self, "Библиотеки", "Сначала создайте или откройте проект.")
+            QMessageBox.information(self, t("msg.library.no_project_title"), t("msg.library.no_project"))
             return
         if self.current_file_name is None or self.current_file_name in self._library_tabs:
             QMessageBox.information(
-                self, "Библиотеки", "Вставить функции можно только в файл проекта."
+                self, t("msg.library.no_project_title"), t("msg.library.project_file_only")
             )
             return
         try:
             functions = libraries.parse_functions(libraries.read_library(name))
         except (OSError, ValueError) as error:
-            QMessageBox.warning(self, "Библиотеки", str(error))
+            QMessageBox.warning(self, t("msg.library.no_project_title"), str(error))
             return
         text = self.editor_dock.editor.toPlainText()
         used = libraries.functions_used(text, functions)
         if not used:
             QMessageBox.information(
                 self,
-                "Библиотеки",
-                f"В текущем файле не используется ни одной функции библиотеки «{name}».",
+                t("msg.library.no_project_title"),
+                t("msg.library.not_used", name=name),
             )
             return
         self._set_editor_text(libraries.apply_library(text, name, functions, used))
         self._mark_project_file_dirty()
-        self._log_console(f"Библиотека «{name}» применена: {', '.join(used)}.")
+        self._log_console(t("msg.library.applied", name=name, functions=", ".join(used)))
 
     def _on_library_disable_requested(self, name: str) -> None:
         if self.project is None or self.current_file_name is None:
@@ -1167,15 +1141,15 @@ class MainWindow(QMainWindow):
         text = self.editor_dock.editor.toPlainText()
         if libraries.applied_block(text, name) is None:
             QMessageBox.information(
-                self, "Библиотеки", f"Блок библиотеки «{name}» не вставлен в текущий файл."
+                self, t("msg.library.no_project_title"), t("msg.library.not_applied", name=name)
             )
             return
         self._set_editor_text(libraries.remove_library(text, name))
         self._mark_project_file_dirty()
-        self._log_console(f"Библиотека «{name}» отключена.")
+        self._log_console(t("msg.library.disabled", name=name))
 
     def _on_library_delete_requested(self, name: str) -> None:
-        answer = QMessageBox.question(self, "Удалить библиотеку", f"Удалить библиотеку «{name}»?")
+        answer = QMessageBox.question(self, t("msg.delete_library.title"), t("msg.delete_library.question", name=name))
         if answer != QMessageBox.StandardButton.Yes:
             return
         if name in self._open_tabs:
@@ -1185,7 +1159,7 @@ class MainWindow(QMainWindow):
         self._save_enabled_libraries()
         self._refresh_libraries_dock()
         self._refresh_library_completions_and_highlight()
-        self._log_console(f"Библиотека «{name}» удалена.")
+        self._log_console(t("msg.library_deleted", name=name))
 
     def _on_output_broadcast_targets_changed(self, targets: object) -> None:
         if self.project is None or self.current_file_name is None:
@@ -1197,7 +1171,7 @@ class MainWindow(QMainWindow):
         if self.project is None or self.current_file_name is None:
             return
         cfg = self.project.get_broadcast(self.current_file_name)
-        dialog = ChannelPickerDialog(self, "Цифровые выходы — транслируемые числовые каналы", selected=cfg.numbers)
+        dialog = ChannelPickerDialog(self, t("dialog.output_digital.title"), selected=cfg.numbers)
         if dialog.exec():
             cfg.numbers = dialog.selected_channels()
             self._refresh_routing_ui()
@@ -1206,7 +1180,7 @@ class MainWindow(QMainWindow):
         if self.project is None or self.current_file_name is None:
             return
         cfg = self.project.get_broadcast(self.current_file_name)
-        dialog = ChannelPickerDialog(self, "Логические выходы — транслируемые булевы каналы", selected=cfg.bools)
+        dialog = ChannelPickerDialog(self, t("dialog.output_logic.title"), selected=cfg.bools)
         if dialog.exec():
             cfg.bools = dialog.selected_channels()
             self._refresh_routing_ui()
@@ -1222,7 +1196,7 @@ class MainWindow(QMainWindow):
             return
         cfg = self.project.get_receive(self.current_file_name)
         dialog = ReceiveChannelPickerDialog(
-            self, "Цифровые входы — принимаемые числовые каналы", sources=cfg.sources, channels_by_source=cfg.numbers
+            self, t("dialog.input_digital.title"), sources=cfg.sources, channels_by_source=cfg.numbers
         )
         if dialog.exec():
             cfg.numbers = dialog.channels_by_source()
@@ -1233,7 +1207,7 @@ class MainWindow(QMainWindow):
             return
         cfg = self.project.get_receive(self.current_file_name)
         dialog = ReceiveChannelPickerDialog(
-            self, "Логические входы — принимаемые булевы каналы", sources=cfg.sources, channels_by_source=cfg.bools
+            self, t("dialog.input_logic.title"), sources=cfg.sources, channels_by_source=cfg.bools
         )
         if dialog.exec():
             cfg.bools = dialog.channels_by_source()

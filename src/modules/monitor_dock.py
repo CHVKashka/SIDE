@@ -1,6 +1,7 @@
 from PyQt6.QtCore import Qt
 from PyQt6.QtWidgets import QComboBox, QHBoxLayout, QLabel, QPushButton
 
+from src.i18n import t
 from src.ui.base_dock_widget import BaseDockWidget
 from src.ui.screen_widget import ScreenWidget
 
@@ -23,11 +24,11 @@ class MonitorDock(BaseDockWidget):
     DEFAULT_AREA = Qt.DockWidgetArea.RightDockWidgetArea
 
     def __init__(self, parent=None):
-        super().__init__("Монитор", parent)
+        super().__init__(t("dock.monitor.title"), parent)
 
     def _setup_ui(self) -> None:
         size_row = QHBoxLayout()
-        size_row.addWidget(QLabel("Размер:", self.content))
+        size_row.addWidget(QLabel(t("monitor.size_label"), self.content))
 
         self.size_combo = QComboBox(self.content)
         for blocks_w, blocks_h in SIZE_PRESETS:

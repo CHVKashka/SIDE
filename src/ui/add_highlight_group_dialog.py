@@ -9,6 +9,8 @@ from PyQt6.QtWidgets import (
     QPushButton,
 )
 
+from src.i18n import t
+
 
 class AddHighlightGroupDialog(QDialog):
     """Создание или редактирование пользовательской группы подсветки по списку ключевых слов."""
@@ -26,19 +28,19 @@ class AddHighlightGroupDialog(QDialog):
         self._color = QColor(color) if color is not None else QColor("#7FB4E0")
 
         self.name_edit = QLineEdit(name, self)
-        self.name_edit.setPlaceholderText("Например: Встроенные функции")
+        self.name_edit.setPlaceholderText(t("highlight.group.name_placeholder"))
 
         self.keywords_edit = QLineEdit(", ".join(keywords or []), self)
-        self.keywords_edit.setPlaceholderText("Ключевые слова через запятую или пробел")
+        self.keywords_edit.setPlaceholderText(t("highlight.group.keywords_placeholder"))
 
         self.color_button = QPushButton(self)
         self.color_button.clicked.connect(self._pick_color)
         self._refresh_color_button()
 
         layout = QFormLayout(self)
-        layout.addRow("Название", self.name_edit)
-        layout.addRow("Ключевые слова", self.keywords_edit)
-        layout.addRow("Цвет", self.color_button)
+        layout.addRow(t("highlight.group.name"), self.name_edit)
+        layout.addRow(t("highlight.group.keywords"), self.keywords_edit)
+        layout.addRow(t("highlight.group.color"), self.color_button)
 
         buttons = QDialogButtonBox(
             QDialogButtonBox.StandardButton.Ok | QDialogButtonBox.StandardButton.Cancel, self
@@ -48,7 +50,7 @@ class AddHighlightGroupDialog(QDialog):
         layout.addRow(buttons)
 
     def _pick_color(self) -> None:
-        color = QColorDialog.getColor(self._color, self, "Выберите цвет")
+        color = QColorDialog.getColor(self._color, self, t("highlight.pick_color"))
         if color.isValid():
             self._color = color
             self._refresh_color_button()
@@ -60,10 +62,10 @@ class AddHighlightGroupDialog(QDialog):
 
     def _on_accept(self) -> None:
         if not self.name_edit.text().strip():
-            QMessageBox.warning(self, self.windowTitle(), "Укажите название группы.")
+            QMessageBox.warning(self, self.windowTitle(), t("highlight.group.name_required"))
             return
         if not self.keywords():
-            QMessageBox.warning(self, self.windowTitle(), "Укажите хотя бы одно ключевое слово.")
+            QMessageBox.warning(self, self.windowTitle(), t("highlight.group.keywords_required"))
             return
         self.accept()
 

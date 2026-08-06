@@ -13,6 +13,8 @@
 import re
 from pathlib import Path
 
+from src.i18n import t
+
 LIBRARIES_DIR = Path(__file__).resolve().parent.parent / "libraries"
 LIBRARIES_DIR.mkdir(parents=True, exist_ok=True)
 
@@ -44,12 +46,12 @@ _IDENT_EDGE = r"(?<![A-Za-z0-9_]){name}(?![A-Za-z0-9_])"
 def _normalize_name(name: str) -> str:
     name = name.strip()
     if not name:
-        raise ValueError("Название библиотеки не может быть пустым")
+        raise ValueError(t("libraries.error_name_empty"))
     if name.lower().endswith(".lua"):
         name = name[:-4]
     name = re.sub(r"[^a-zA-Zа-яА-Я0-9_\- ]+", "_", name).strip(" _")
     if not name:
-        raise ValueError("Название библиотеки содержит только недопустимые символы")
+        raise ValueError(t("libraries.error_name_invalid"))
     return name
 
 
@@ -65,7 +67,7 @@ def create_library(name: str, content: str = DEFAULT_LIBRARY_TEMPLATE) -> str:
     real = _normalize_name(name)
     path = path_for(real)
     if path.exists():
-        raise ValueError(f"Библиотека «{real}» уже существует")
+        raise ValueError(t("libraries.error_exists", name=real))
     path.write_text(content, encoding="utf-8")
     return real
 
@@ -74,7 +76,7 @@ def read_library(name: str) -> str:
     real = _normalize_name(name)
     path = path_for(real)
     if not path.exists():
-        raise ValueError(f"Библиотека «{real}» не найдена")
+        raise ValueError(t("libraries.error_not_found", name=real))
     return path.read_text(encoding="utf-8")
 
 
@@ -91,11 +93,11 @@ def delete_library(name: str) -> None:
 def rename_library(old_name: str, new_name: str) -> str:
     old_path = path_for(old_name)
     if not old_path.exists():
-        raise ValueError(f"Библиотека «{_normalize_name(old_name)}» не найдена")
+        raise ValueError(t("libraries.error_not_found", name=_normalize_name(old_name)))
     real = _normalize_name(new_name)
     new_path = path_for(real)
     if new_path.exists():
-        raise ValueError(f"Библиотека «{real}» уже существует")
+        raise ValueError(t("libraries.error_exists", name=real))
     old_path.rename(new_path)
     return real
 

@@ -23,11 +23,11 @@ KIND_CLASS = "class"
 KIND_ENTRYPOINT = "entrypoint"
 
 KIND_LABELS: dict[str, str] = {
-    KIND_KEYWORD: "ключевое слово",
-    KIND_FUNCTION: "функция",
-    KIND_VARIABLE: "переменная",
-    KIND_CLASS: "класс",
-    KIND_ENTRYPOINT: "точка входа",
+    KIND_KEYWORD: "completion.kind.keyword",
+    KIND_FUNCTION: "completion.kind.function",
+    KIND_VARIABLE: "completion.kind.variable",
+    KIND_CLASS: "completion.kind.class",
+    KIND_ENTRYPOINT: "completion.kind.entrypoint",
 }
 
 

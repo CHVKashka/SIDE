@@ -2,6 +2,8 @@ import json
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
 
+from src.i18n import t
+
 METADATA_FILENAME = "project.json"
 
 DEFAULT_LUA_TEMPLATE = """function onTick()
@@ -82,7 +84,7 @@ class Project:
     def read_file(self, filename: str) -> str:
         filename = self._normalize(filename)
         if filename not in self.files:
-            raise KeyError(f"Файл «{filename}» не найден в проекте")
+            raise KeyError(t("project.file_not_found", name=filename))
         return self.files[filename]
 
     def save_file(self, filename: str, content: str) -> str:
@@ -94,7 +96,7 @@ class Project:
     def write_file(self, filename: str) -> None:
         """Записывает уже сохранённое в память (`save_file`) содержимое файла на диск."""
         if self.path is None:
-            raise ValueError("У проекта ещё нет папки на диске — сначала выберите, куда сохранить")
+            raise ValueError(t("project.no_folder"))
         filename = self._normalize(filename)
         self.path.mkdir(parents=True, exist_ok=True)
         (self.path / filename).write_text(self.files[filename], encoding="utf-8")
@@ -107,14 +109,14 @@ class Project:
     def add_file(self, filename: str, content: str | None = None) -> str:
         filename = self._normalize(filename)
         if filename in self.files:
-            raise ValueError(f"Файл «{filename}» уже есть в проекте")
+            raise ValueError(t("project.file_exists", name=filename))
         self.files[filename] = content if content is not None else DEFAULT_LUA_TEMPLATE
         return filename
 
     def remove_file(self, filename: str) -> None:
         filename = self._normalize(filename)
         if filename not in self.files:
-            raise ValueError(f"Файл «{filename}» не найден в проекте")
+            raise ValueError(t("project.file_not_found", name=filename))
         del self.files[filename]
         self.dirty.discard(filename)
         if self.path is not None:
@@ -130,9 +132,9 @@ class Project:
         if old_name == new_name:
             return new_name
         if old_name not in self.files:
-            raise ValueError(f"Файл «{old_name}» не найден в проекте")
+            raise ValueError(t("project.file_not_found", name=old_name))
         if new_name in self.files:
-            raise ValueError(f"Файл «{new_name}» уже есть в проекте")
+            raise ValueError(t("project.file_exists", name=new_name))
 
         self.files[new_name] = self.files.pop(old_name)
         if old_name in self.dirty:
@@ -182,7 +184,7 @@ class Project:
         см. `write_file`/`write_all_files`."""
         target = Path(path) if path is not None else self.path
         if target is None:
-            raise ValueError("У проекта ещё нет папки на диске — сначала выберите, куда сохранить")
+            raise ValueError(t("project.no_folder"))
         target.mkdir(parents=True, exist_ok=True)
         data = {
             "name": self.name,
@@ -210,9 +212,9 @@ class Project:
         return project
 
     @classmethod
-    def new_unsaved(cls, name: str = "Новый проект") -> "Project":
+    def new_unsaved(cls, name: str = None) -> "Project":
         """Создаёт проект только в памяти — без папки на диске (пока не сохранён)."""
-        return cls(name=name, path=None, files={"main.lua": DEFAULT_LUA_TEMPLATE})
+        return cls(name=name or t("project.new_project"), path=None, files={"main.lua": DEFAULT_LUA_TEMPLATE})
 
     @classmethod
     def open(cls, path: Path) -> "Project":
@@ -221,7 +223,7 @@ class Project:
         набор lua-файлов), метаданные — из `project.json`, если он есть."""
         path = Path(path)
         if not path.is_dir():
-            raise ValueError(f"«{path}» — не папка проекта")
+            raise ValueError(t("project.not_folder", path=path))
 
         metadata_path = path / METADATA_FILENAME
         if metadata_path.exists():

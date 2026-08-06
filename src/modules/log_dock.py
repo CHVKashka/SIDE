@@ -11,6 +11,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from src.i18n import t
 from src.ui.app_icons import app_icon
 from src.ui.base_dock_widget import BaseDockWidget
 
@@ -38,7 +39,7 @@ class LogDock(BaseDockWidget):
     DEFAULT_AREA = Qt.DockWidgetArea.LeftDockWidgetArea
 
     def __init__(self, parent=None):
-        super().__init__("Консоль", parent)
+        super().__init__(t("dock.console.title"), parent)
         self._error_color = QColor(DEFAULT_ERROR_COLOR)
         self._pause_color = QColor(DEFAULT_PAUSE_COLOR)
         self._matches: list[tuple[int, int]] = []
@@ -56,25 +57,25 @@ class LogDock(BaseDockWidget):
 
     def _setup_ui(self) -> None:
         controls_row = QHBoxLayout()
-        self.autoscroll_button = QPushButton("Автопрокрутка", self.content)
+        self.autoscroll_button = QPushButton(t("log.autoscroll"), self.content)
         self.autoscroll_button.setCheckable(True)
         self.autoscroll_button.setChecked(True)
         controls_row.addWidget(self.autoscroll_button)
 
-        controls_row.addWidget(QLabel("Лимит строк:", self.content))
+        controls_row.addWidget(QLabel(t("log.line_limit_label"), self.content))
         self.limit_spin = QSpinBox(self.content)
         self.limit_spin.setRange(LINE_LIMIT_MIN, LINE_LIMIT_MAX)
         self.limit_spin.setValue(DEFAULT_LINE_LIMIT)
-        self.limit_spin.setToolTip("Максимальное число строк, хранимых в консоли")
+        self.limit_spin.setToolTip(t("log.line_limit_tooltip"))
         self.limit_spin.valueChanged.connect(self._on_limit_changed)
         controls_row.addWidget(self.limit_spin)
 
         controls_row.addStretch()
 
-        self.search_button = QPushButton("Поиск", self.content)
+        self.search_button = QPushButton(t("log.search"), self.content)
         self.search_button.setIcon(app_icon("search"))
         self.search_button.setCheckable(True)
-        self.search_button.setToolTip("Поиск по консоли (Ctrl+F)")
+        self.search_button.setToolTip(t("log.search_tooltip"))
         self.search_button.clicked.connect(self.toggle_search)
         controls_row.addWidget(self.search_button)
 
@@ -96,7 +97,7 @@ class LogDock(BaseDockWidget):
         search_layout.setSpacing(4)
 
         self.search_edit = QLineEdit(self.search_bar)
-        self.search_edit.setPlaceholderText("Найти в консоли…")
+        self.search_edit.setPlaceholderText(t("log.search_placeholder"))
         self.search_edit.setClearButtonEnabled(True)
         self.search_edit.textChanged.connect(self._on_query_changed)
         self.search_edit.returnPressed.connect(self._go_next)
@@ -104,29 +105,29 @@ class LogDock(BaseDockWidget):
 
         search_action_button = QPushButton(self.search_bar)
         search_action_button.setIcon(app_icon("search"))
-        search_action_button.setToolTip("Найти следующее (Enter)")
+        search_action_button.setToolTip(t("log.search_next_tooltip"))
         search_action_button.clicked.connect(self._go_next)
         search_layout.addWidget(search_action_button)
 
         self.search_up = QPushButton("▲", self.search_bar)
         self.search_up.setFixedWidth(32)
-        self.search_up.setToolTip("Предыдущее совпадение")
+        self.search_up.setToolTip(t("log.search_prev_tooltip"))
         self.search_up.clicked.connect(self._go_prev)
         search_layout.addWidget(self.search_up)
 
         self.search_down = QPushButton("▼", self.search_bar)
         self.search_down.setFixedWidth(32)
-        self.search_down.setToolTip("Следующее совпадение")
+        self.search_down.setToolTip(t("log.search_next_tooltip"))
         self.search_down.clicked.connect(self._go_next)
         search_layout.addWidget(self.search_down)
 
         self.search_count = QLabel("0/0", self.search_bar)
-        self.search_count.setToolTip("Текущее/всего совпадений")
+        self.search_count.setToolTip(t("log.search_count_tooltip"))
         search_layout.addWidget(self.search_count)
 
         close_button = QPushButton(self.search_bar)
         close_button.setIcon(app_icon("close"))
-        close_button.setToolTip("Закрыть поиск")
+        close_button.setToolTip(t("log.search_close_tooltip"))
         close_button.clicked.connect(self.close_search)
         search_layout.addWidget(close_button)
 

@@ -5,6 +5,7 @@ from pathlib import Path
 from PyQt6.QtGui import QIcon
 from PyQt6.QtWidgets import QApplication
 
+from src.i18n import load_saved_language
 from src.ui.fonts import load_bundled_fonts
 from src.ui.main_window import MainWindow
 from src.ui.theme import render_qss
@@ -31,6 +32,7 @@ def main() -> int:
     app = QApplication(sys.argv)
     app.setWindowIcon(QIcon(str(APP_ICON)))
     load_bundled_fonts()
+    load_saved_language()
     app.setStyleSheet(render_qss(load_active_theme()))
     window = MainWindow()
     window.show()
