@@ -8,8 +8,8 @@ from PyQt6.QtWidgets import QApplication
 from src.i18n import load_saved_language
 from src.ui.fonts import load_bundled_fonts
 from src.ui.main_window import MainWindow
-from src.ui.theme import render_qss
-from src.ui.theme_manager import load_active_theme
+from src.ui.theme.theme import render_qss
+from src.ui.theme.theme_manager import load_active_theme
 
 APP_ICON = Path(__file__).resolve().parent / "Stormworks_IDE.ico"
 

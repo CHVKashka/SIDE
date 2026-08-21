@@ -1,7 +1,0 @@
-{
-  "name": "Новый проект",
-  "files": {
-    "main.lua": "function onTick()\n    a = input.getNumber()\nend\n\nfunction onDraw()\nend\n\nfunction httpReply(port, request, response)\nend\n",
-    "test.lua": "function onTick()\nend\n\nfunction onDraw()\nend\n\nfunction httpReply(port, request, response)\nend\n"
-  }
-}
