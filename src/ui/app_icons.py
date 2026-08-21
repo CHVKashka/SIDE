@@ -14,10 +14,13 @@ ICONS_DIR = Path(__file__).resolve().parent.parent / "icons"
 ICON_NAMES = (
     "add",
     "close",
+    "compress",
     "delete",
     "menu",
     "pause",
     "play_arrow",
+    "radio_button_checked",
+    "radio_button_unchecked",
     "resume",
     "search",
     "settings",
@@ -34,5 +37,9 @@ def app_icon(name: str) -> QIcon:
 
 
 def icon_url(name: str) -> str:
-    """Абсолютный `file:///`-URL с прямыми слэшами — для `url(...)` в QSS."""
-    return "file:///" + icon_path(name).as_posix()
+    """Абсолютный путь с прямыми слэшами — для `url(...)` в QSS.
+
+    Без схемы `file://`: Qt-стили не резолвят `file:///C:/...` в QSS `url()`
+    (даёт пустую картинку — так пропадал крестик закрытия вкладки), а голый
+    абсолютный путь с прямыми слэшами Qt понимает штатно."""
+    return icon_path(name).as_posix()

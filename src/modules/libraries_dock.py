@@ -3,25 +3,30 @@ from PyQt6.QtWidgets import QMenu, QTreeWidget, QTreeWidgetItem
 
 from src.i18n import t
 from src.ui.app_icons import app_icon
-from src.ui.base_dock_widget import BaseDockWidget
+from src.ui.widgets.base_dock_widget import BaseDockWidget
 
 
 class LibrariesDock(BaseDockWidget):
     """Док-окно «Библиотеки» — список личных наборов Lua-функций.
 
-    Каждая библиотека — строка с названием и галочкой «Использовать» (даёт
-    автонабор и зелёную подсветку функций в файлах проекта). Все действия
-    вынесены в контекстное меню строки (ПКМ): «Создать» — новая библиотека,
-    «Открыть» — открыть файл библиотеки в редакторе, «Применить» — вставить
-    использованные функции библиотеки в текущий файл, «Отключить» — убрать
-    вставленный блок, «Переименовать» — переименовать библиотеку,
-    «Удалить» — удалить файл библиотеки. Док «тупой»: только эмитит сигналы,
-    вся логика остаётся в `MainWindow`.
+    Каждая библиотека — просто строка с названием. Включение/выключение
+    (автонабор + зелёная подсветка в файлах проекта + доступность функций при
+    компиляции без физической вставки) и вставка/удаление использованных
+    функций в конкретный файл переехали в диалог «Настройка библиотек»
+    (правый клик по файлу в дереве проекта, см.
+    `src.ui.dialogs.library_settings_dialog.LibrarySettingsDialog`) — там это
+    привязано к конкретному файлу, а не к этому списку. Здесь в контекстном
+    меню строки (ПКМ) остались только действия над самим файлом библиотеки:
+    «Создать» — новая библиотека, «Открыть» — открыть файл библиотеки в
+    редакторе, «Вставить»/«Удалить» — то же самое действие, что и в новом
+    диалоге, но нацеленное на текущий активный файл редактора (быстрый путь,
+    когда нужный файл и так уже открыт), «Переименовать», «Удалить» — удалить
+    файл библиотеки. Док «тупой»: только эмитит сигналы, вся логика остаётся
+    в `MainWindow`.
     """
 
     DEFAULT_AREA = Qt.DockWidgetArea.LeftDockWidgetArea
 
-    libraryUseToggled = pyqtSignal(str, bool)
     libraryCreateRequested = pyqtSignal()
     libraryOpenRequested = pyqtSignal(str)
     libraryApplyRequested = pyqtSignal(str)
@@ -31,42 +36,28 @@ class LibrariesDock(BaseDockWidget):
 
     def __init__(self, parent=None):
         super().__init__(t("dock.libraries.title"), parent)
-        self._refreshing = False
 
     def _setup_ui(self) -> None:
         self.list = QTreeWidget(self.content)
         self.list.setObjectName("LibrariesDock_list")
-        self.list.setHeaderLabels([t("libraries.header_name"), t("libraries.header_use")])
-        self.list.setColumnWidth(0, 150)
-        self.list.itemChanged.connect(self._on_item_changed)
+        self.list.setHeaderLabels([t("libraries.header_name")])
         self.list.itemDoubleClicked.connect(self._on_item_double_clicked)
         self.list.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.list.customContextMenuRequested.connect(self._on_context_menu)
         self.content_layout.addWidget(self.list)
 
-    def show_libraries(self, names: list[str], enabled: set[str]) -> None:
-        self._refreshing = True
+    def show_libraries(self, names: list[str]) -> None:
         self.list.clear()
         for name in names:
             item = QTreeWidgetItem([name])
             item.setData(0, Qt.ItemDataRole.UserRole, name)
-            item.setFlags(item.flags() | Qt.ItemFlag.ItemIsUserCheckable)
-            item.setCheckState(1, Qt.CheckState.Checked if name in enabled else Qt.CheckState.Unchecked)
             self.list.addTopLevelItem(item)
-        self._refreshing = False
 
     def _selected_library(self) -> str | None:
         items = self.list.selectedItems()
         if not items:
             return None
         return items[0].data(0, Qt.ItemDataRole.UserRole)
-
-    def _on_item_changed(self, item: QTreeWidgetItem, column: int) -> None:
-        if self._refreshing or column != 1:
-            return
-        name = item.data(0, Qt.ItemDataRole.UserRole)
-        if name:
-            self.libraryUseToggled.emit(name, item.checkState(1) == Qt.CheckState.Checked)
 
     def _on_item_double_clicked(self, item: QTreeWidgetItem, _column: int) -> None:
         name = item.data(0, Qt.ItemDataRole.UserRole)

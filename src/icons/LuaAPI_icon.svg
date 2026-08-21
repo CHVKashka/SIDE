@@ -1,0 +1,165 @@
+<?xml version="1.0" encoding="UTF-8" standalone="no"?>
+<!-- Created with Inkscape (http://www.inkscape.org/) -->
+
+<svg
+   width="100"
+   height="20"
+   viewBox="0 0 26.458333 5.2916666"
+   version="1.1"
+   id="svg1"
+   sodipodi:docname="LuaAPI_icon.svg"
+   inkscape:version="1.4.4 (dcaf3e7, 2026-05-05)"
+   xmlns:inkscape="http://www.inkscape.org/namespaces/inkscape"
+   xmlns:sodipodi="http://sodipodi.sourceforge.net/DTD/sodipodi-0.dtd"
+   xmlns:xlink="http://www.w3.org/1999/xlink"
+   xmlns="http://www.w3.org/2000/svg"
+   xmlns:svg="http://www.w3.org/2000/svg">
+  <sodipodi:namedview
+     id="namedview1"
+     pagecolor="#ffffff"
+     bordercolor="#000000"
+     borderopacity="0.25"
+     inkscape:showpageshadow="2"
+     inkscape:pageopacity="0.0"
+     inkscape:pagecheckerboard="0"
+     inkscape:deskcolor="#d1d1d1"
+     inkscape:document-units="px"
+     showguides="true"
+     inkscape:zoom="11.313709"
+     inkscape:cx="32.924658"
+     inkscape:cy="9.766912"
+     inkscape:window-width="1920"
+     inkscape:window-height="1009"
+     inkscape:window-x="1672"
+     inkscape:window-y="95"
+     inkscape:window-maximized="1"
+     inkscape:current-layer="layer1">
+    <sodipodi:guide
+       position="3.737802,2.6458333"
+       orientation="0,1"
+       id="guide4"
+       inkscape:locked="false"
+       inkscape:label=""
+       inkscape:color="rgb(0,134,229)" />
+    <sodipodi:guide
+       position="13.229166,-13.043023"
+       orientation="-1,0"
+       id="guide5"
+       inkscape:locked="false"
+       inkscape:label=""
+       inkscape:color="rgb(0,134,229)" />
+    <sodipodi:guide
+       position="5.1511067,5.2916666"
+       orientation="0,-1"
+       id="guide7"
+       inkscape:locked="false" />
+    <sodipodi:guide
+       position="5.8869791,0"
+       orientation="0,-1"
+       id="guide8"
+       inkscape:locked="false" />
+    <sodipodi:guide
+       position="0,2.9186849"
+       orientation="1,0"
+       id="guide9"
+       inkscape:locked="false" />
+    <sodipodi:guide
+       position="26.458333,2.7308905"
+       orientation="1,0"
+       id="guide10"
+       inkscape:locked="false" />
+    <sodipodi:guide
+       position="2.6471064,5.1471051"
+       orientation="0,-1"
+       id="guide11"
+       inkscape:locked="false" />
+  </sodipodi:namedview>
+  <defs
+     id="defs1">
+    <linearGradient
+       id="linearGradient17"
+       inkscape:collect="always">
+      <stop
+         style="stop-color:#996800;stop-opacity:1;"
+         offset="0"
+         id="stop16" />
+      <stop
+         style="stop-color:#996c00;stop-opacity:0;"
+         offset="1"
+         id="stop17" />
+    </linearGradient>
+    <linearGradient
+       inkscape:collect="always"
+       xlink:href="#linearGradient17"
+       id="linearGradient16"
+       x1="2.6458804"
+       y1="2.6898752"
+       x2="12.355656"
+       y2="2.6898752"
+       gradientUnits="userSpaceOnUse" />
+  </defs>
+  <g
+     inkscape:label="Слой 1"
+     inkscape:groupmode="layer"
+     id="layer1">
+    <path
+       style="fill:none;fill-opacity:0;stroke:#00b824;stroke-width:0.291105;stroke-opacity:1"
+       id="path2"
+       sodipodi:type="arc"
+       sodipodi:cx="2.6458805"
+       sodipodi:cy="2.6468241"
+       sodipodi:rx="2.5004129"
+       sodipodi:ry="2.5012717"
+       sodipodi:start="1.5707963"
+       sodipodi:end="4.712389"
+       sodipodi:arc-type="arc"
+       d="M 2.6458805,5.1480958 A 2.5004129,2.5012717 0 0 1 0.48045936,3.89746 a 2.5004129,2.5012717 0 0 1 -4e-8,-2.5012717 2.5004129,2.5012717 0 0 1 2.16542118,-1.2506359"
+       sodipodi:open="true" />
+    <rect
+       style="fill:#575757;fill-opacity:0;stroke:none;stroke-width:0.264583;stroke-opacity:1"
+       id="rect4"
+       width="3.5457199"
+       height="0.88642997"
+       x="2.6592898"
+       y="0.0081323851" />
+    <path
+       style="fill:none;fill-opacity:0;stroke:#00b824;stroke-width:0.291105;stroke-opacity:1"
+       id="path10"
+       sodipodi:type="arc"
+       sodipodi:cx="-13.229166"
+       sodipodi:cy="2.6448424"
+       sodipodi:rx="2.5004129"
+       sodipodi:ry="2.5012717"
+       sodipodi:start="1.5707963"
+       sodipodi:end="4.712389"
+       sodipodi:arc-type="arc"
+       d="m -13.229166,5.1461141 a 2.5004129,2.5012717 0 0 1 -2.165421,-1.2506358 2.5004129,2.5012717 0 0 1 0,-2.5012718 2.5004129,2.5012717 0 0 1 2.165421,-1.25063584"
+       sodipodi:open="true"
+       transform="scale(-1,1)" />
+    <rect
+       style="fill:none;fill-opacity:0;stroke:#00b824;stroke-width:0.284929;stroke-linejoin:miter;stroke-dasharray:none;stroke-opacity:1"
+       id="rect10"
+       width="10.439595"
+       height="0.0030879683"
+       x="2.7895708"
+       y="0.14147353" />
+    <rect
+       style="fill:none;fill-opacity:0;stroke:#00b824;stroke-width:0.209198;stroke-linejoin:miter;stroke-dasharray:none;stroke-opacity:1"
+       id="rect10-8"
+       width="10.516529"
+       height="0.076836795"
+       x="2.7505021"
+       y="5.1102309" />
+    <text
+       xml:space="preserve"
+       style="font-style:normal;font-variant:normal;font-weight:normal;font-stretch:normal;font-size:3.175px;font-family:Arial;-inkscape-font-specification:'Arial, Normal';font-variant-ligatures:normal;font-variant-caps:normal;font-variant-numeric:normal;font-variant-east-asian:normal;writing-mode:lr-tb;direction:ltr;fill:#00b824;fill-opacity:1;stroke:none;stroke-width:0.284001;stroke-linejoin:miter;stroke-dasharray:none;stroke-opacity:1"
+       x="2.5811753"
+       y="3.68344"
+       id="text11"><tspan
+         sodipodi:role="line"
+         id="tspan11"
+         x="2.5811753"
+         y="3.68344"
+         style="fill:#00b824;stroke:none;stroke-opacity:1;fill-opacity:1;-inkscape-font-specification:'Arial, Normal';font-family:Arial;font-weight:normal;font-style:normal;font-stretch:normal;font-variant:normal;font-size:3.17499996px;font-variant-ligatures:normal;font-variant-caps:normal;font-variant-numeric:normal;font-variant-east-asian:normal">Lua API</tspan></text>
+  </g>
+</svg>

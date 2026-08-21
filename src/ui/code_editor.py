@@ -16,7 +16,9 @@ from PyQt6.QtWidgets import QCompleter, QHBoxLayout, QLabel, QLineEdit, QPlainTe
 
 from src.i18n import t
 from src.ui.app_icons import app_icon
-from src.ui.lua_completion import (
+from src.ui.lua import completion_stats
+from src.ui.lua.lua_completion import (
+    IDE_ONLY_FUNCTIONS,
     KIND_CLASS,
     KIND_FUNCTION,
     KIND_VARIABLE,
@@ -24,13 +26,29 @@ from src.ui.lua_completion import (
     STATIC_COMPLETIONS,
     CompletionItem,
 )
-from src.ui.lua_completion_delegate import KIND_COLUMN_WIDTH, KIND_ROLE, CompletionItemDelegate, icon_for_kind
+from src.ui.lua.lua_completion_delegate import (
+    KIND_COLUMN_WIDTH,
+    KIND_ROLE,
+    USAGE_FREQUENT,
+    USAGE_RARE,
+    USAGE_ROLE,
+    CompletionItemDelegate,
+    icon_for_kind,
+)
 
 CURRENT_LINE_BACKGROUND = QColor("#2A2E38")
 
 # Цвета подсветки найденных совпадений при поиске (как в консоли).
 SEARCH_CURRENT_BG = "#2E5395"
 SEARCH_OTHER_BG = "#3A4468"
+
+# Мультикурсор (Alt+ЛКМ) / блочное выделение (Alt+СКМ): цвет реального
+# выделения (когда у доп. курсора есть диапазон текста) и цвет-имитация
+# самого курсора (QPlainTextEdit умеет мигать только ОДНИМ, "родным",
+# кареткой — для остальных курсоров подсвечивается один соседний символ,
+# см. `_cursor_list_to_selections`).
+MULTI_CURSOR_SELECTION_BG = "#2E5395"
+MULTI_CURSOR_CARET_BG = "#8AB4F8"
 
 IDENTIFIER_PATTERN = re.compile(r"[A-Za-z_]\w*")
 MIN_COMPLETION_PREFIX_LENGTH = 1
@@ -120,10 +138,19 @@ class CodeEditor(QPlainTextEdit):
     DEFAULT_FONT_SIZE = 11
     MIN_FONT_SIZE = 6
     MAX_FONT_SIZE = 48
+    # Шаг зум-виджета в тулбаре EditorDock (кнопки −/+) — в процентах, как у
+    # ScreenWidget.ZOOM_STEP. Сам зум при этом по-прежнему хранится как pt
+    # шрифта (см. _set_font_size): 100% == DEFAULT_FONT_SIZE.
+    ZOOM_PERCENT_STEP = 25
 
     # Излучается при открытии/закрытии строки поиска — чтобы кнопка «Поиск»
     # в доке оставалась синхронизированной с Ctrl+F.
     searchVisibilityChanged = pyqtSignal(bool)
+    # Текущий зум в процентах (100 == DEFAULT_FONT_SIZE) — при любом
+    # изменении размера шрифта, будь то Ctrl+колесо/Ctrl+±/Ctrl+0 или
+    # кнопки зум-виджета в тулбаре. Дублирует ScreenWidget.zoomChanged у
+    # экрана монитора для того же виджета в EditorDock.
+    zoomChanged = pyqtSignal(int)
 
     def __init__(self, parent: QWidget | None = None):
         super().__init__(parent)
@@ -132,7 +159,24 @@ class CodeEditor(QPlainTextEdit):
         font.setStyleHint(QFont.StyleHint.Monospace)
         font.setPointSize(self.DEFAULT_FONT_SIZE)
         self.setFont(font)
-        self.setLineWrapMode(QPlainTextEdit.LineWrapMode.NoWrap)
+        # Авторитетное значение зума в процентах для зум-виджета в тулбаре —
+        # НЕ то же самое, что `round(pointSize / DEFAULT_FONT_SIZE * 100)`
+        # (см. _set_font_size/step_zoom_percent): целочисленный pt шрифта не
+        # может точно представить каждый процент, и если каждый клик кнопки
+        # виджета брать «текущий процент, округлённый от pt» как базу для
+        # следующего +25, ошибка округления накапливается за несколько
+        # кликов подряд. Здесь же хранится независимое от pt значение,
+        # которое кнопки двигают ровно на 25 без дрейфа (как ScreenWidget._zoom
+        # у экрана монитора) — а Ctrl+колесо/Ctrl+±/Ctrl+0 (шаг 1pt) просто
+        # пересчитывают его обратно из итогового pt, оставаясь «плавными».
+        self._zoom_percent = 100.0
+        # WidgetWidth — перенос по ширине текущего поля редактора
+        # (viewport), а не бесконечная строка вбок: непомещающиеся символы
+        # переносятся визуально на следующую строку без выдачи им отдельного
+        # номера строки (line_number_area рисует номер один раз на блок
+        # QTextBlock — Qt сам растягивает высоту блока под все перенесённые
+        # визуальные строки, см. paint_line_numbers).
+        self.setLineWrapMode(QPlainTextEdit.LineWrapMode.WidgetWidth)
         self._update_tab_stop_distance()
 
         self._line_number_area = LineNumberArea(self)
@@ -143,6 +187,16 @@ class CodeEditor(QPlainTextEdit):
         self._search_selections: list[QTextEdit.ExtraSelection] = []
         self._matches: list[tuple[int, int]] = []
         self._match_index = -1
+
+        # Мультикурсор: доп. курсоры, ДОПОЛНИТЕЛЬНО к обычному self.textCursor()
+        # (тот всегда остаётся "основным" и не дублируется в этом списке).
+        # Пустой список -- обычный однокурсорный режим (по умолчанию).
+        self._extra_cursors: list[QTextCursor] = []
+        # Блочное (Alt+СКМ) выделение в процессе перетаскивания: точка старта
+        # и предпросмотр (список QTextCursor с диапазонами по столбцам,
+        # ещё не зафиксированный в _extra_cursors) -- см. mouse*Event ниже.
+        self._box_select_start: QTextCursor | None = None
+        self._box_select_preview: list[QTextCursor] = []
 
         self._build_search_bar()
         self.textChanged.connect(self._on_text_changed)
@@ -166,8 +220,19 @@ class CodeEditor(QPlainTextEdit):
         self._completer.setCaseSensitivity(Qt.CaseSensitivity.CaseInsensitive)
         self._completer.activated.connect(self._insert_completion)
 
+        # Ссылки на popup/делегат держим на self — иначе, поскольку сам
+        # QCompleter не создаёт себе постоянного Qt-родителя для popup,
+        # локальная переменная `popup` (и созданный для неё делегат) была бы
+        # единственным владельцем на Python-стороне и уничтожалась бы сборщиком
+        # мусора сразу по выходу из __init__. QCompleter в этом случае молча
+        # создаёт НОВЫЙ popup со стандартным делегатом при следующем же
+        # обращении к `.popup()` — так что и цветные иконки категорий, и
+        # значки частоты использования (см. `completion_stats`) переставали
+        # применяться сразу после конструктора, хотя код их выставлял верно.
         popup = self._completer.popup()
-        popup.setItemDelegate(CompletionItemDelegate(popup))
+        self._completer_popup = popup
+        self._completion_delegate = CompletionItemDelegate(popup)
+        popup.setItemDelegate(self._completion_delegate)
         popup.setIconSize(QSize(16, 16))
         popup.setStyleSheet(
             "QListView { background-color: #1B1E28; color: #C9CDD6; border: 1px solid #3A3D52; "
@@ -177,21 +242,26 @@ class CodeEditor(QPlainTextEdit):
         )
 
         self._library_functions: set[str] = set()
+        # `include(...)` реально доступна только внутри файлов библиотек
+        # (см. Simulator._on_lua_include) — в обычном файле проекта её
+        # вызов упал бы как nil-глобаль, поэтому и в автонаборе она не
+        # должна появляться вне файла библиотеки.
+        self._is_library_file = False
+        # Объект (`math`, `screen`, ...), для членов которого сейчас показан
+        # попап автодополнения — запоминается в `_update_completer` и
+        # используется в `_insert_completion`, чтобы записать статистику
+        # использования именно под этим объектом (см. `completion_stats`).
+        self._completion_member_of: str | None = None
 
     def set_library_functions(self, names: list[str]) -> None:
         """Имена функций включённых библиотек — предлагаются в автонаборе
         как функции, не попадая при этом в текст файла."""
         self._library_functions = set(names)
 
-    def set_library_mode(self, active: bool) -> None:
-        """Помечает редактор зелёным, когда открыт файл библиотеки (эталон),
-        а не файл проекта."""
-        if active:
-            self.setStyleSheet(
-                "#EditorDock_editor { background-color: #1E3A2B; border: 1px solid #2E7D4F; }"
-            )
-        else:
-            self.setStyleSheet("")
+    def set_library_file_context(self, is_library_file: bool) -> None:
+        """Сообщает редактору, что сейчас открыт файл БИБЛИОТЕКИ (а не файл
+        проекта) — влияет на то, предлагается ли `include(...)` в автонаборе."""
+        self._is_library_file = is_library_file
 
     # ---- нумерация строк ----
     def line_number_area_width(self) -> int:
@@ -253,8 +323,38 @@ class CodeEditor(QPlainTextEdit):
 
     def _apply_extra_selections(self) -> None:
         """Выставляет подсветку текущей строки вместе с подсветкой совпадений
-        поиска — они не должны затирать друг друга."""
-        self.setExtraSelections([self._current_line_selection()] + self._search_selections)
+        поиска и мультикурсора/блочного выделения — они не должны затирать
+        друг друга (все идут в один список `setExtraSelections`)."""
+        selections = [self._current_line_selection()] + self._search_selections
+        selections += self._cursor_list_to_selections(self._extra_cursors)
+        if self._box_select_preview:
+            selections += self._cursor_list_to_selections(self._box_select_preview)
+        self.setExtraSelections(selections)
+
+    def _cursor_list_to_selections(self, cursors: list[QTextCursor]) -> list[QTextEdit.ExtraSelection]:
+        """Доп. курсоры/выделения -> `ExtraSelection` для рендера. Реальное
+        выделение (блочное/box-select) красится цветом обычного выделения;
+        для курсора без выделения (обычный доп. курсор от Alt+ЛКМ) рисуется
+        имитация каретки — подсветка одного соседнего символа, т.к. Qt не
+        умеет мигать больше чем одним "родным" курсором в QPlainTextEdit."""
+        selections = []
+        for cursor in cursors:
+            extra = QTextEdit.ExtraSelection()
+            if cursor.hasSelection():
+                extra.cursor = cursor
+                extra.format.setBackground(QColor(MULTI_CURSOR_SELECTION_BG))
+            else:
+                caret_cursor = QTextCursor(cursor)
+                block_text = caret_cursor.block().text()
+                col = caret_cursor.positionInBlock()
+                if col < len(block_text):
+                    caret_cursor.movePosition(QTextCursor.MoveOperation.Right, QTextCursor.MoveMode.KeepAnchor)
+                elif col > 0:
+                    caret_cursor.movePosition(QTextCursor.MoveOperation.Left, QTextCursor.MoveMode.KeepAnchor)
+                extra.cursor = caret_cursor
+                extra.format.setBackground(QColor(MULTI_CURSOR_CARET_BG))
+            selections.append(extra)
+        return selections
 
     def _current_line_selection(self) -> QTextEdit.ExtraSelection:
         selection = QTextEdit.ExtraSelection()
@@ -436,9 +536,309 @@ class CodeEditor(QPlainTextEdit):
         )
         self._search_bar.raise_()
 
+    # ---- мультикурсор (Alt+ЛКМ) / блочное выделение (Alt+СКМ) ----
+    def mousePressEvent(self, event) -> None:
+        alt = bool(event.modifiers() & Qt.KeyboardModifier.AltModifier)
+        if alt and event.button() == Qt.MouseButton.LeftButton:
+            self._completer.popup().hide()
+            self._toggle_extra_cursor_at(event.pos())
+            event.accept()
+            return
+        if alt and event.button() == Qt.MouseButton.MiddleButton:
+            self._completer.popup().hide()
+            self._box_select_start = self.cursorForPosition(event.pos())
+            self._box_select_preview = []
+            event.accept()
+            return
+        if not alt and self._extra_cursors:
+            self._clear_extra_cursors()
+        super().mousePressEvent(event)
+
+    def mouseMoveEvent(self, event) -> None:
+        if self._box_select_start is not None and (event.buttons() & Qt.MouseButton.MiddleButton):
+            current = self.cursorForPosition(event.pos())
+            self._box_select_preview = self._column_cursors(self._box_select_start, current)
+            self._apply_extra_selections()
+            event.accept()
+            return
+        super().mouseMoveEvent(event)
+
+    def mouseReleaseEvent(self, event) -> None:
+        if self._box_select_start is not None and event.button() == Qt.MouseButton.MiddleButton:
+            current = self.cursorForPosition(event.pos())
+            columns = self._column_cursors(self._box_select_start, current)
+            self._box_select_start = None
+            self._box_select_preview = []
+            if columns:
+                *extras, primary = columns
+                self._extra_cursors = extras
+                self.setTextCursor(primary)
+            else:
+                self._apply_extra_selections()
+            event.accept()
+            return
+        super().mouseReleaseEvent(event)
+
+    def _column_cursors(self, anchor_cursor: QTextCursor, current_cursor: QTextCursor) -> list[QTextCursor]:
+        """Один `QTextCursor` на строку между `anchor_cursor` и `current_cursor`
+        (включительно), с выделением по одинаковому диапазону столбцов
+        (позиция-в-блоке). Короткие строки, не дотягивающие до столбца,
+        получают курсор без выделения в конце своего текста (как в VSCode:
+        колонка "не растягивает" короткие строки лишними пробелами)."""
+        anchor_block = anchor_cursor.block()
+        current_block = current_cursor.block()
+        low_col, high_col = sorted((anchor_cursor.positionInBlock(), current_cursor.positionInBlock()))
+        start_num = min(anchor_block.blockNumber(), current_block.blockNumber())
+        end_num = max(anchor_block.blockNumber(), current_block.blockNumber())
+
+        cursors = []
+        doc = self.document()
+        block = doc.findBlockByNumber(start_num)
+        for _ in range(start_num, end_num + 1):
+            line_len = len(block.text())
+            col_a = min(low_col, line_len)
+            col_b = min(high_col, line_len)
+            cursor = QTextCursor(doc)
+            cursor.setPosition(block.position() + col_a)
+            if col_b > col_a:
+                cursor.setPosition(block.position() + col_b, QTextCursor.MoveMode.KeepAnchor)
+            cursors.append(cursor)
+            block = block.next()
+        return cursors
+
+    def _toggle_extra_cursor_at(self, pos) -> None:
+        """Alt+ЛКМ: добавляет курсор в позиции клика (текущий self.textCursor()
+        становится ещё одним доп. курсором, как в VSCode); повторный Alt+ЛКМ
+        точно на уже существующем доп. курсоре без выделения снимает его."""
+        clicked = self.cursorForPosition(pos)
+        clicked.clearSelection()
+        position = clicked.position()
+
+        for index, extra in enumerate(self._extra_cursors):
+            if not extra.hasSelection() and extra.position() == position:
+                del self._extra_cursors[index]
+                self._apply_extra_selections()
+                return
+
+        primary = self.textCursor()
+        if primary.position() == position:
+            return
+
+        self._extra_cursors.append(QTextCursor(primary))
+        self.setTextCursor(clicked)
+
+    def _clear_extra_cursors(self) -> None:
+        if not self._extra_cursors:
+            return
+        self._extra_cursors = []
+        self._apply_extra_selections()
+
+    def _handle_multi_cursor_key(self, event) -> bool:
+        """Применяет клавишу сразу ко всем курсорам (основному + доп.), пока
+        активен мультикурсор/блочное выделение. Возвращает `True`, если
+        клавиша обработана (обычный keyPressEvent на этом останавливается).
+        Любая клавиша вне явно поддержанного набора (стрелки, Ctrl-комбинации
+        и т.п.) выходит из режима мультикурсора и возвращает `False` — иначе
+        доп. курсоры остались бы висеть на устаревших позициях после
+        операции, которая их не учла."""
+        key = event.key()
+        if key == Qt.Key.Key_Escape:
+            self._clear_extra_cursors()
+            return True
+
+        ctrl = bool(event.modifiers() & Qt.KeyboardModifier.ControlModifier)
+        alt = bool(event.modifiers() & Qt.KeyboardModifier.AltModifier)
+        meta = bool(event.modifiers() & Qt.KeyboardModifier.MetaModifier)
+        plain = not (ctrl or alt or meta)
+
+        if key == Qt.Key.Key_Backspace and plain:
+            self._apply_to_all_cursors(self._delete_backward_for_cursor)
+            return True
+        if key == Qt.Key.Key_Delete and plain:
+            self._apply_to_all_cursors(self._delete_forward_for_cursor)
+            return True
+        if key in (Qt.Key.Key_Return, Qt.Key.Key_Enter) and plain:
+            self._apply_to_all_cursors(lambda c: c.insertText("\n"))
+            return True
+        if key == Qt.Key.Key_Tab and plain:
+            self._apply_to_all_cursors(lambda c: c.insertText(" " * self.TAB_WIDTH_SPACES))
+            return True
+
+        text = event.text()
+        if text and len(text) == 1 and text.isprintable() and not (ctrl or meta):
+            self._apply_to_all_cursors(lambda c: c.insertText(text))
+            return True
+
+        self._clear_extra_cursors()
+        return False
+
+    def _apply_to_all_cursors(self, apply_fn) -> None:
+        """Применяет `apply_fn(cursor)` (мутирует документ через `cursor`)
+        сразу к основному курсору и всем `self._extra_cursors`, одной
+        отменяемой операцией. Курсоры обрабатываются справа налево (по
+        позиции конца выделения/каретки), чтобы правка более ранней (левой)
+        позиции не сдвигала ещё не обработанные, более поздние."""
+        primary = self.textCursor()
+        all_cursors = [primary, *self._extra_cursors]
+        order = sorted(
+            range(len(all_cursors)),
+            key=lambda i: all_cursors[i].selectionEnd() if all_cursors[i].hasSelection() else all_cursors[i].position(),
+            reverse=True,
+        )
+
+        doc = self.document()
+        edit_cursor = QTextCursor(doc)
+        edit_cursor.beginEditBlock()
+
+        results: dict[int, QTextCursor] = {}
+        for index in order:
+            source = all_cursors[index]
+            local = QTextCursor(doc)
+            if source.hasSelection():
+                local.setPosition(source.selectionStart())
+                local.setPosition(source.selectionEnd(), QTextCursor.MoveMode.KeepAnchor)
+            else:
+                local.setPosition(source.position())
+            apply_fn(local)
+            local.clearSelection()
+            results[index] = local
+
+        edit_cursor.endEditBlock()
+
+        self._extra_cursors = [results[i] for i in range(1, len(all_cursors))]
+        self.setTextCursor(results[0])
+
+    @staticmethod
+    def _delete_backward_for_cursor(cursor: QTextCursor) -> None:
+        if cursor.hasSelection():
+            cursor.removeSelectedText()
+        else:
+            cursor.deletePreviousChar()
+
+    @staticmethod
+    def _delete_forward_for_cursor(cursor: QTextCursor) -> None:
+        if cursor.hasSelection():
+            cursor.removeSelectedText()
+        else:
+            cursor.deleteChar()
+
+    # ---- комментирование (Ctrl+/) ----
+    def _toggle_line_comment(self) -> None:
+        """Ctrl+/ — комментирует/раскомментирует Lua-строки (`--`) текущей
+        строки или всех строк, затронутых выделением (диапазон блоков — как
+        у Tab/Shift+Tab, см. `_indent_selection`). Пустые строки внутри
+        выделения пропускаются (не получают `--` и не влияют на решение
+        комментировать/раскомментировать остальные)."""
+        cursor = self.textCursor()
+        doc = self.document()
+        start_block_num = doc.findBlock(cursor.selectionStart()).blockNumber()
+        end_block_num = doc.findBlock(cursor.selectionEnd()).blockNumber()
+        if cursor.hasSelection():
+            end_block_at_pos = doc.findBlock(cursor.selectionEnd())
+            if end_block_at_pos.position() == cursor.selectionEnd() and end_block_num > start_block_num:
+                end_block_num -= 1
+
+        blocks = []
+        block = doc.findBlockByNumber(start_block_num)
+        for _ in range(start_block_num, end_block_num + 1):
+            blocks.append(block)
+            block = block.next()
+
+        non_blank = [b for b in blocks if b.text().strip()] or blocks
+        should_comment = any(not b.text().lstrip().startswith("--") for b in non_blank)
+
+        cursor.beginEditBlock()
+        for b in blocks:
+            text = b.text()
+            if not text.strip():
+                continue
+            stripped = text.lstrip(" ")
+            indent_len = len(text) - len(stripped)
+            line_cursor = QTextCursor(b)
+            if should_comment:
+                # Смешанное выделение (часть строк уже закомментирована) —
+                # комментируем только ещё не закомментированные, остальные
+                # не трогаем (как в VSCode), а не дублируем "--".
+                if stripped.startswith("--"):
+                    continue
+                line_cursor.setPosition(b.position() + indent_len)
+                line_cursor.insertText("-- ")
+            elif stripped.startswith("--"):
+                remove_len = 3 if stripped.startswith("-- ") else 2
+                line_cursor.setPosition(b.position() + indent_len)
+                line_cursor.setPosition(b.position() + indent_len + remove_len, QTextCursor.MoveMode.KeepAnchor)
+                line_cursor.removeSelectedText()
+        cursor.endEditBlock()
+
+    # ---- перемещение строки (Alt+Вверх/Вниз) ----
+    def _move_current_line(self, direction: int) -> None:
+        """Alt+Вверх (`direction=-1`) / Alt+Вниз (`direction=+1`) — двигает
+        текущую строку (или все строки текущего выделения) на одну строку
+        вверх/вниз, меняя местами с соседней. Курсор/выделение остаются на
+        том же символьном смещении от начала строки после перемещения."""
+        cursor = self.textCursor()
+        doc = self.document()
+        start_block_num = doc.findBlock(cursor.selectionStart()).blockNumber()
+        end_block_num = doc.findBlock(cursor.selectionEnd()).blockNumber()
+        if cursor.hasSelection():
+            end_block_at_pos = doc.findBlock(cursor.selectionEnd())
+            if end_block_at_pos.position() == cursor.selectionEnd() and end_block_num > start_block_num:
+                end_block_num -= 1
+
+        if direction < 0 and start_block_num == 0:
+            return
+        if direction > 0 and end_block_num >= doc.blockCount() - 1:
+            return
+
+        start_offset = cursor.selectionStart() - doc.findBlockByNumber(start_block_num).position()
+        end_offset = cursor.selectionEnd() - doc.findBlockByNumber(end_block_num).position()
+        had_selection = cursor.hasSelection()
+
+        moved_lines = []
+        block = doc.findBlockByNumber(start_block_num)
+        for _ in range(start_block_num, end_block_num + 1):
+            moved_lines.append(block.text())
+            block = block.next()
+
+        edit_cursor = QTextCursor(doc)
+        edit_cursor.beginEditBlock()
+        if direction < 0:
+            neighbor_num = start_block_num - 1
+            neighbor_text = doc.findBlockByNumber(neighbor_num).text()
+            span = QTextCursor(doc)
+            span.setPosition(doc.findBlockByNumber(neighbor_num).position())
+            end_block = doc.findBlockByNumber(end_block_num)
+            span.setPosition(end_block.position() + len(end_block.text()), QTextCursor.MoveMode.KeepAnchor)
+            span.insertText("\n".join([*moved_lines, neighbor_text]))
+            new_start_num = neighbor_num
+        else:
+            neighbor_num = end_block_num + 1
+            neighbor_block = doc.findBlockByNumber(neighbor_num)
+            neighbor_text = neighbor_block.text()
+            span = QTextCursor(doc)
+            span.setPosition(doc.findBlockByNumber(start_block_num).position())
+            span.setPosition(neighbor_block.position() + len(neighbor_text), QTextCursor.MoveMode.KeepAnchor)
+            span.insertText("\n".join([neighbor_text, *moved_lines]))
+            new_start_num = start_block_num + 1
+        edit_cursor.endEditBlock()
+
+        new_start_block = doc.findBlockByNumber(new_start_num)
+        new_end_block = doc.findBlockByNumber(new_start_num + (end_block_num - start_block_num))
+        new_cursor = QTextCursor(doc)
+        if had_selection:
+            new_cursor.setPosition(new_start_block.position() + min(start_offset, len(new_start_block.text())))
+            new_cursor.setPosition(
+                new_end_block.position() + min(end_offset, len(new_end_block.text())),
+                QTextCursor.MoveMode.KeepAnchor,
+            )
+        else:
+            new_cursor.setPosition(new_start_block.position() + min(end_offset, len(new_start_block.text())))
+        self.setTextCursor(new_cursor)
+
     # ---- табуляция / авто-отступ ----
     def keyPressEvent(self, event) -> None:
         ctrl = bool(event.modifiers() & Qt.KeyboardModifier.ControlModifier)
+        alt = bool(event.modifiers() & Qt.KeyboardModifier.AltModifier)
 
         # Пока попап автодополнения открыт, полностью берём на себя навигацию
         # и принятие/закрытие: QCompleter.setWidget() НЕ подключает эти клавиши
@@ -464,6 +864,13 @@ class CodeEditor(QPlainTextEdit):
                 self._completer.popup().hide()
                 return
 
+        # Мультикурсор/блочное выделение активны — печатаемые символы и
+        # Backspace/Delete/Enter/Tab применяются сразу ко всем курсорам, пока
+        # `_handle_multi_cursor_key` явно не решит выйти из режима (тогда
+        # `_extra_cursors` уже очищен и обработка продолжается как обычно).
+        if self._extra_cursors and self._handle_multi_cursor_key(event):
+            return
+
         is_completion_shortcut = ctrl and event.key() == Qt.Key.Key_Space
 
         if not is_completion_shortcut:
@@ -475,6 +882,15 @@ class CodeEditor(QPlainTextEdit):
                 return
             if ctrl and event.key() == Qt.Key.Key_0:
                 self.reset_zoom()
+                return
+            if ctrl and event.key() == Qt.Key.Key_Slash:
+                self._toggle_line_comment()
+                return
+            if alt and event.key() == Qt.Key.Key_Up:
+                self._move_current_line(-1)
+                return
+            if alt and event.key() == Qt.Key.Key_Down:
+                self._move_current_line(1)
                 return
 
             if event.key() == Qt.Key.Key_Tab:
@@ -570,6 +986,9 @@ class CodeEditor(QPlainTextEdit):
         }
         for static_item in STATIC_COMPLETIONS:
             items[static_item.name] = static_item
+        if not self._is_library_file:
+            for name in IDE_ONLY_FUNCTIONS:
+                items.pop(name, None)
         for name in self._library_functions:
             if name not in items:
                 items[name] = CompletionItem(name, KIND_FUNCTION)
@@ -841,16 +1260,26 @@ class CodeEditor(QPlainTextEdit):
     def _update_completer(self, force: bool) -> None:
         prefix = self._completion_prefix()
         member_of = self._member_context(len(prefix))
-        items = self._completion_items(member_of)
+        self._completion_member_of = member_of
+        items = [item for item in self._completion_items(member_of) if item.name.lower() != prefix.lower()]
         # Слово, которое пользователь только что печатает, само попадает в
         # документ ещё до завершения ввода — без этого фильтра оно оказалось
         # бы в списке кандидатов наравне с "myVar"/"myFunc" и, будучи точным
         # совпадением с префиксом, сортировалось бы первым, из-за чего Enter
         # молча "дополнял" бы слово само в себя.
-        items = sorted(
-            (item for item in items if item.name.lower() != prefix.lower()),
-            key=lambda item: item.name.lower(),
-        )
+
+        # Для членов таблицы (`obj.метод`) — как в PyCharm: чаще выбиравшиеся
+        # раньше методы поднимаются в начало списка. Простое алфавитное
+        # автодополнение (без объекта) статистикой не переупорядочивается.
+        usage: dict[str, int] = {}
+        max_usage = 0
+        if member_of is not None:
+            usage = completion_stats.usage_counts(member_of)
+            max_usage = max(usage.values(), default=0)
+        if max_usage > 0:
+            items.sort(key=lambda item: (-usage.get(item.name, 0), item.name.lower()))
+        else:
+            items.sort(key=lambda item: item.name.lower())
 
         # В контексте члена таблицы (`math.`) попап показывается и при пустом
         # префиксе — сразу после точки/двоеточия. Порог длины префикса
@@ -865,6 +1294,9 @@ class CodeEditor(QPlainTextEdit):
             row.setData(item.name, Qt.ItemDataRole.EditRole)
             row.setIcon(icon_for_kind(item.kind))
             row.setData(item.kind, KIND_ROLE)
+            count = usage.get(item.name, 0)
+            if count > 0:
+                row.setData(USAGE_FREQUENT if count == max_usage else USAGE_RARE, USAGE_ROLE)
             self._completer_model.appendRow(row)
 
         self._completer.setCompletionPrefix(prefix)
@@ -889,6 +1321,11 @@ class CodeEditor(QPlainTextEdit):
         cursor.movePosition(QTextCursor.MoveOperation.Left, QTextCursor.MoveMode.KeepAnchor, prefix_length)
         cursor.insertText(completion)
         self.setTextCursor(cursor)
+        # Учитываем выбор в статистике использования, только если это был
+        # член конкретного объекта (`obj.метод`) — как в PyCharm, обычные
+        # ключевые слова/переменные счётчиком не отслеживаются.
+        if self._completion_member_of is not None:
+            completion_stats.record_usage(self._completion_member_of, completion)
 
     def _indent_selection(self, unindent: bool) -> None:
         cursor = self.textCursor()
@@ -1023,7 +1460,9 @@ class CodeEditor(QPlainTextEdit):
             return
         line_text = cursor.block().text()
         indent = line_text[: len(line_text) - len(line_text.lstrip(" "))]
-        if FUNCTION_LINE_PATTERN.match(line_text):
+        if (FUNCTION_LINE_PATTERN.match(line_text)
+                and cursor.positionInBlock() >= len(line_text.rstrip())
+                and not self._function_already_closed()):
             cursor.beginEditBlock()
             cursor.insertText("\n" + indent + " " * self.TAB_WIDTH_SPACES)
             body_position = cursor.position()
@@ -1033,6 +1472,21 @@ class CodeEditor(QPlainTextEdit):
             self.setTextCursor(cursor)
         else:
             self._insert_new_line_with_indent()
+
+    def _function_already_closed(self) -> bool:
+        """True, если за объявлением функции уже идёт парный `end` — авто-end не нужен."""
+        block = self.textCursor().block()
+        indent_len = len(block.text()) - len(block.text().lstrip(" "))
+        blk = block.next()
+        while blk.isValid():
+            text = blk.text()
+            if not text.strip():
+                blk = blk.next()
+                continue
+            if len(text) - len(text.lstrip(" ")) <= indent_len:
+                return bool(re.match(r"^\s*end\b", text))
+            blk = blk.next()
+        return False
 
     # ---- зум ----
     def wheelEvent(self, event) -> None:
@@ -1051,7 +1505,31 @@ class CodeEditor(QPlainTextEdit):
     def reset_zoom(self) -> None:
         self._set_font_size(self.DEFAULT_FONT_SIZE)
 
-    def _set_font_size(self, size: int) -> None:
+    def zoom_percent(self) -> int:
+        """Целое отображаемое значение для зум-виджета в тулбаре — округление
+        от `_zoom_percent` (см. его докстринг в __init__ про то, почему это
+        НЕ то же самое, что `round(pointSize / DEFAULT_FONT_SIZE * 100)`)."""
+        return round(self._zoom_percent)
+
+    def step_zoom_percent(self, delta: int) -> None:
+        """Кнопки зум-виджета в тулбаре — шаг ровно на `delta` процентных
+        пунктов от `_zoom_percent` (без дрейфа при повторных кликах), а не на
+        фиксированный шаг в pt, как `zoom_in`/`zoom_out` (те дают Ctrl+колесу/
+        Ctrl+±/Ctrl+0 их обычную мелкую зернистость в 1pt — она не тронута)."""
+        target_percent = self._zoom_percent + delta
+        target_size = round(self.DEFAULT_FONT_SIZE * target_percent / 100)
+        clamped_size = max(self.MIN_FONT_SIZE, min(self.MAX_FONT_SIZE, target_size))
+        # Если запрошенный процент укладывается в диапазон pt — используем
+        # его как есть (иначе через пару кликов число «пожуёт» round-trip'ом
+        # туда-обратно через pt). На границе диапазона (клампинг) вместо
+        # этого показываем процент, реально соответствующий клампнутому pt —
+        # иначе полностью зажатый в MIN/MAX_FONT_SIZE зум продолжал бы
+        # «копить» нереализованные проценты и следующие клики какое-то время
+        # ничего бы не меняли.
+        exact_percent = target_percent if clamped_size == target_size else None
+        self._set_font_size(clamped_size, exact_percent=exact_percent)
+
+    def _set_font_size(self, size: int, exact_percent: float | None = None) -> None:
         size = max(self.MIN_FONT_SIZE, min(self.MAX_FONT_SIZE, size))
         font = self.font()
         font.setPointSize(size)
@@ -1059,6 +1537,10 @@ class CodeEditor(QPlainTextEdit):
         self._update_tab_stop_distance()
         self._update_viewport_margins()
         self._line_number_area.update()
+        self._zoom_percent = (
+            exact_percent if exact_percent is not None else size / self.DEFAULT_FONT_SIZE * 100
+        )
+        self.zoomChanged.emit(self.zoom_percent())
 
     def _update_tab_stop_distance(self) -> None:
         self.setTabStopDistance(self.TAB_WIDTH_SPACES * self.fontMetrics().horizontalAdvance(" "))

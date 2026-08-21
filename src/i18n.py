@@ -26,7 +26,7 @@ from pathlib import Path
 
 from src.ui.settings import get_settings
 
-LOCALES_DIR = Path(__file__).resolve().parent.parent.parent / "locales"
+LOCALES_DIR = Path(__file__).resolve().parent.parent / "locales"
 REFERENCE_LANGUAGE = "ru"
 DEFAULT_LANGUAGE = "ru"
 LANGUAGE_SETTING_KEY = "app/language"

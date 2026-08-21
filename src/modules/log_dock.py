@@ -13,7 +13,7 @@ from PyQt6.QtWidgets import (
 
 from src.i18n import t
 from src.ui.app_icons import app_icon
-from src.ui.base_dock_widget import BaseDockWidget
+from src.ui.widgets.base_dock_widget import BaseDockWidget
 
 DEFAULT_ERROR_COLOR = "#FF5555"
 DEFAULT_PAUSE_COLOR = "#FF671D"

@@ -12,7 +12,7 @@ from PyQt6.QtWidgets import (
 )
 
 from src.i18n import t
-from src.ui.base_dock_widget import BaseDockWidget
+from src.ui.widgets.base_dock_widget import BaseDockWidget
 
 NODE_RADIUS = 30
 NODE_FILL = QColor("#2A2E38")
@@ -44,7 +44,9 @@ class ConnectionsDock(BaseDockWidget):
     """Док-окно графа связей файлов проекта: узлы — lua-файлы, стрелки —
     реально работающие связи (когда обе стороны согласны, см.
     `engine.simulator_network.compute_active_connections`) с числом
-    транслируемых числовых/логических каналов на подписи."""
+    транслируемых числовых/логических каналов и суммарной тиковой задержкой
+    (трансляция + приём, см. `ChannelConnection.numbers_delay`/`bools_delay`)
+    на подписи."""
 
     DEFAULT_AREA = Qt.DockWidgetArea.BottomDockWidgetArea
 
@@ -161,7 +163,15 @@ class ConnectionsDock(BaseDockWidget):
     def _format_label(connection) -> str:
         parts = []
         if connection.numbers:
-            parts.append(t("connections.numbers_label", count=len(connection.numbers)))
+            label = t("connections.numbers_label", count=len(connection.numbers))
+            delay = getattr(connection, "numbers_delay", 0)
+            if delay:
+                label += " " + t("connections.delay_suffix", delay=delay)
+            parts.append(label)
         if connection.bools:
-            parts.append(t("connections.bools_label", count=len(connection.bools)))
+            label = t("connections.bools_label", count=len(connection.bools))
+            delay = getattr(connection, "bools_delay", 0)
+            if delay:
+                label += " " + t("connections.delay_suffix", delay=delay)
+            parts.append(label)
         return ", ".join(parts)

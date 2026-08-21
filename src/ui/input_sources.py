@@ -30,7 +30,14 @@ class NumberSource:
         self.oscillate = False
         self.value = 0.0
         self.direction = 1
+        # Пользовательское имя канала (декоративная плашка слева от номера
+        # канала в карточке) — чисто для удобства, ни на что не влияет.
+        self.name: str = ""
         self.widget = None  # ставит NumberInputWidget
+        # "primary_x"/"primary_y"/"secondary_x"/"secondary_y" — карточка создана
+        # тачскрином MonitorDock и не может быть удалена вручную; None — обычный
+        # источник, добавленный пользователем.
+        self.touch_role: str | None = None
 
     def advance(self) -> None:
         """Один тик осцилляции: сдвиг на `step` в текущем направлении,
@@ -64,7 +71,14 @@ class BoolSource:
         self.state = False
         self.held = False
         self.pulse_ticks = 0
+        # Пользовательское имя канала (декоративная плашка слева от номера
+        # канала в карточке) — чисто для удобства, ни на что не влияет.
+        self.name: str = ""
         self.widget = None  # ставит BoolInputWidget
+        # "primary_push"/"secondary_push" — карточка создана тачскрином
+        # MonitorDock (нажатие на экран) и не может быть удалена вручную;
+        # None — обычный источник, добавленный пользователем. См. NumberSource.touch_role.
+        self.touch_role: str | None = None
 
     def on_pressed(self) -> None:
         if self.button_type == "toggle":

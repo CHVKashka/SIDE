@@ -1,0 +1,394 @@
+import json
+from dataclasses import asdict, dataclass, field
+from pathlib import Path
+
+from src.i18n import t
+
+METADATA_FILENAME = "project.json"
+
+DEFAULT_LUA_TEMPLATE = """function onTick()
+end
+
+function onDraw()
+end
+
+function httpReply(port, request, response)
+end
+"""
+
+
+@dataclass
+class BroadcastConfig:
+    """Настройка трансляции выходов одного lua-файла в другие файлы проекта
+    (композитная сеть МК). `targets` — "none" (не отправлять), "all" (во все
+    остальные файлы проекта, динамически) или список конкретных имён файлов.
+    `numbers`/`bools` — номера каналов (1..32), общие для всех получателей.
+    `numbers_delay`/`bools_delay` — тиковая задержка трансляции (эмуляция
+    задержки на выходе, до применения приёмной задержки получателя, см.
+    `ReceiveConfig.numbers_delay`/`bools_delay` и `SimulatorNetwork.apply_routing`)."""
+
+    targets: str | list[str] = "none"
+    numbers: list[int] = field(default_factory=list)
+    bools: list[int] = field(default_factory=list)
+    numbers_delay: int = 0
+    bools_delay: int = 0
+
+
+@dataclass
+class ReceiveConfig:
+    """Настройка приёма каналов одним lua-файлом от других файлов проекта.
+    `sources` — файлы, из которых принимаются данные. `numbers`/`bools` —
+    словарь имя_файла-источника -> список принимаемых номеров каналов
+    (раздельно на каждый источник, в отличие от `BroadcastConfig`).
+    `numbers_delay`/`bools_delay` — тиковая задержка приёма (эмуляция
+    задержки на входе, общая для всех источников этого файла — суммируется с
+    задержкой трансляции конкретного источника при маршрутизации)."""
+
+    sources: list[str] = field(default_factory=list)
+    numbers: dict[str, list[int]] = field(default_factory=dict)
+    bools: dict[str, list[int]] = field(default_factory=dict)
+    numbers_delay: int = 0
+    bools_delay: int = 0
+
+
+@dataclass
+class InputsConfig:
+    """Конфигурация ручных источников ввода (`input.getNumber`/`input.getBool`)
+    одного lua-файла — карточки вкладок Number/Boolean InputDock. `numbers` и
+    `bools` — списки словарей в формате `InputDock.sources_state()`
+    (см. `src/ui/input_sources.py`: NumberSource/BoolSource)."""
+
+    numbers: list[dict] = field(default_factory=list)
+    bools: list[dict] = field(default_factory=list)
+
+
+@dataclass
+class OutputNamesConfig:
+    """Пользовательские имена каналов вывода (декоративная плашка слева от
+    номера канала в OutputDock, см. `ChannelNameBadge`) одного lua-файла.
+    `numbers`/`bools` — словарь номер_канала(строкой, 0-индекс) -> имя;
+    карточки выходов эфемерны (пересоздаются в зависимости от того, что
+    скрипт реально записал), поэтому имена хранятся отдельно от них, как и
+    сама эта конфигурация — отдельно от `InputsConfig`."""
+
+    numbers: dict[str, str] = field(default_factory=dict)
+    bools: dict[str, str] = field(default_factory=dict)
+
+
+@dataclass
+class TouchscreenConfig:
+    """Настройка тачскрин-эмуляции MonitorDock одного lua-файла: клик по
+    превью экрана шлёт XY в выбранные числовые каналы (см. `InputDock`
+    is_channel_free/configure_touchscreen_slot). `push_channel` — булев
+    канал «нажатие» (см. `InputDock.is_bool_channel_free`/
+    `configure_touchscreen_push`): `true`, пока зажата кнопка мыши на
+    превью. `second_*` — второе касание (ПКМ), доступно только при
+    включённом основном (`enabled`)."""
+
+    enabled: bool = False
+    x_channel: int = 1
+    y_channel: int = 2
+    push_channel: int = 1
+    second_enabled: bool = False
+    second_x_channel: int = 3
+    second_y_channel: int = 4
+    second_push_channel: int = 2
+    broadcast_screen_size: bool = False
+    broadcast_x_channel: int = 5
+    broadcast_y_channel: int = 6
+
+
+@dataclass
+class Project:
+    """Проект — папка на диске с настоящими `.lua`-файлами внутри (их можно
+    открывать/редактировать и вне IDE, они читаются любым инструментом
+    Stormworks). `path` указывает на эту папку, а не на отдельный файл.
+
+    Имя проекта, настройки трансляции/приёма каналов между файлами и
+    конфигурация ручных источников ввода хранятся отдельно, в `project.json`
+    внутри той же папки (`save()`/`open()`) — сами lua-файлы этот файл не
+    трогает, ими занимаются `write_file`/`write_all_files`.
+
+    `files` — содержимое файлов в памяти (может отличаться от диска, пока не
+    вызван `write_file`/`write_all_files`); `dirty` — имена файлов, чьё
+    содержимое в памяти разошлось с диском (для пометки "не сохранён" в
+    дереве проекта). `path is None` — проект ещё нигде не сохранён на диске.
+    """
+
+    name: str
+    path: Path | None = None
+    files: dict[str, str] = field(default_factory=dict)
+    broadcast: dict[str, BroadcastConfig] = field(default_factory=dict)
+    receive: dict[str, ReceiveConfig] = field(default_factory=dict)
+    inputs: dict[str, InputsConfig] = field(default_factory=dict)
+    output_names: dict[str, OutputNamesConfig] = field(default_factory=dict)
+    touchscreen: dict[str, TouchscreenConfig] = field(default_factory=dict)
+    # Пользовательская палитра ColorPickerDock — общая для всего проекта (не
+    # привязана к конкретному файлу), список HEX-строк "#RRGGBB".
+    custom_palette: list[str] = field(default_factory=list)
+    # Размер экрана MonitorDock в пикселях [width, height] — общий на весь
+    # проект (не привязан к конкретному файлу, как и custom_palette): экран
+    # микроконтроллера — свойство физического монитора в технике, а не
+    # отдельного lua-скрипта. `None` — не задан явно (свежий/старый проект
+    # без сохранённого размера) — MonitorDock подставляет свой дефолт.
+    monitor_size: list[int] | None = None
+    dirty: set[str] = field(default_factory=set)
+
+    def list_file_names(self) -> list[str]:
+        return sorted(self.files)
+
+    def get_broadcast(self, filename: str) -> BroadcastConfig:
+        """Только для UI-путей, которые реально правят настройку файла (диалоги/дропдауны):
+        лениво создаёт запись и возвращает ту же мутируемую запись при повторных вызовах —
+        дальнейшие изменения полей возвращённого объекта сохраняются автоматически.
+        Не использовать на горячем пути тика симуляции — материализует запись даже для
+        нетронутых файлов; там нужно читать `self.broadcast.get(filename, BroadcastConfig())`."""
+        filename = self._normalize(filename)
+        return self.broadcast.setdefault(filename, BroadcastConfig())
+
+    def get_receive(self, filename: str) -> ReceiveConfig:
+        """Аналогично `get_broadcast` — только для UI-путей."""
+        filename = self._normalize(filename)
+        return self.receive.setdefault(filename, ReceiveConfig())
+
+    def get_inputs(self, filename: str) -> InputsConfig:
+        """Конфигурация источников ввода файла (или пустая, если не задана)."""
+        return self.inputs.get(self._normalize(filename), InputsConfig())
+
+    def set_inputs(self, filename: str, numbers: list[dict], bools: list[dict]) -> None:
+        """Сохраняет конфигурацию источников ввода файла. Пустая конфигурация
+        удаляется из метаданных, чтобы не захламлять `project.json`."""
+        filename = self._normalize(filename)
+        if not numbers and not bools:
+            self.inputs.pop(filename, None)
+            return
+        self.inputs[filename] = InputsConfig(numbers=numbers, bools=bools)
+
+    def get_output_names(self, filename: str) -> OutputNamesConfig:
+        """Имена каналов вывода файла (или пустые, если не заданы)."""
+        return self.output_names.get(self._normalize(filename), OutputNamesConfig())
+
+    def set_output_names(self, filename: str, numbers: dict[str, str], bools: dict[str, str]) -> None:
+        """Сохраняет имена каналов вывода файла. Пустая конфигурация удаляется
+        из метаданных, чтобы не захламлять `project.json`."""
+        filename = self._normalize(filename)
+        if not numbers and not bools:
+            self.output_names.pop(filename, None)
+            return
+        self.output_names[filename] = OutputNamesConfig(numbers=numbers, bools=bools)
+
+    def get_touchscreen(self, filename: str) -> TouchscreenConfig:
+        """Конфигурация тачскрина файла (или дефолт, если не задана)."""
+        return self.touchscreen.get(self._normalize(filename), TouchscreenConfig())
+
+    def set_touchscreen(self, filename: str, config: TouchscreenConfig) -> None:
+        """Сохраняет конфигурацию тачскрина файла. Полностью выключенная
+        (оба enabled=False) конфигурация удаляется, чтобы не захламлять
+        `project.json`."""
+        filename = self._normalize(filename)
+        if not config.enabled and not config.second_enabled and not config.broadcast_screen_size:
+            self.touchscreen.pop(filename, None)
+            return
+        self.touchscreen[filename] = config
+
+    def read_file(self, filename: str) -> str:
+        filename = self._normalize(filename)
+        if filename not in self.files:
+            raise KeyError(t("project.file_not_found", name=filename))
+        return self.files[filename]
+
+    def save_file(self, filename: str, content: str) -> str:
+        """Записывает содержимое файла в память (без записи на диск). Возвращает нормализованное имя."""
+        filename = self._normalize(filename)
+        self.files[filename] = content
+        return filename
+
+    def write_file(self, filename: str) -> None:
+        """Записывает уже сохранённое в память (`save_file`) содержимое файла на диск."""
+        if self.path is None:
+            raise ValueError(t("project.no_folder"))
+        filename = self._normalize(filename)
+        self.path.mkdir(parents=True, exist_ok=True)
+        (self.path / filename).write_text(self.files[filename], encoding="utf-8")
+        self.dirty.discard(filename)
+
+    def write_all_files(self) -> None:
+        for filename in self.files:
+            self.write_file(filename)
+
+    def add_file(self, filename: str, content: str | None = None) -> str:
+        filename = self._normalize(filename)
+        if filename in self.files:
+            raise ValueError(t("project.file_exists", name=filename))
+        self.files[filename] = content if content is not None else DEFAULT_LUA_TEMPLATE
+        return filename
+
+    def remove_file(self, filename: str) -> None:
+        filename = self._normalize(filename)
+        if filename not in self.files:
+            raise ValueError(t("project.file_not_found", name=filename))
+        del self.files[filename]
+        self.dirty.discard(filename)
+        if self.path is not None:
+            (self.path / filename).unlink(missing_ok=True)
+        self.inputs.pop(filename, None)
+        self.output_names.pop(filename, None)
+        self.touchscreen.pop(filename, None)
+        self._scrub_channel_routing_references(filename)
+
+    def rename_file(self, old_name: str, new_name: str) -> str:
+        """Переименовывает файл проекта: содержимое переносится под новое имя,
+        файл на диске переименовывается, а настройки трансляции/приёма каналов
+        этого файла и ссылки на него в остальных файлах обновляются."""
+        old_name = self._normalize(old_name)
+        new_name = self._normalize(new_name)
+        if old_name == new_name:
+            return new_name
+        if old_name not in self.files:
+            raise ValueError(t("project.file_not_found", name=old_name))
+        if new_name in self.files:
+            raise ValueError(t("project.file_exists", name=new_name))
+
+        self.files[new_name] = self.files.pop(old_name)
+        if old_name in self.dirty:
+            self.dirty.discard(old_name)
+            self.dirty.add(new_name)
+        if self.path is not None:
+            old_path = self.path / old_name
+            if old_path.exists():
+                old_path.rename(self.path / new_name)
+        if old_name in self.inputs:
+            self.inputs[new_name] = self.inputs.pop(old_name)
+        if old_name in self.output_names:
+            self.output_names[new_name] = self.output_names.pop(old_name)
+        if old_name in self.touchscreen:
+            self.touchscreen[new_name] = self.touchscreen.pop(old_name)
+        self._rename_channel_routing_references(old_name, new_name)
+        return new_name
+
+    def _scrub_channel_routing_references(self, filename: str) -> None:
+        """Удаляет настройки трансляции/приёма самого удалённого файла и вычищает
+        ссылки на него из настроек остальных файлов (иначе останутся висячие
+        имена в чужих targets/sources после удаления)."""
+        self.broadcast.pop(filename, None)
+        self.receive.pop(filename, None)
+        for cfg in self.broadcast.values():
+            if isinstance(cfg.targets, list) and filename in cfg.targets:
+                cfg.targets.remove(filename)
+        for cfg in self.receive.values():
+            if filename in cfg.sources:
+                cfg.sources.remove(filename)
+            cfg.numbers.pop(filename, None)
+            cfg.bools.pop(filename, None)
+
+    def _rename_channel_routing_references(self, old_name: str, new_name: str) -> None:
+        """Переносит настройки трансляции/приёма переименованного файла на новое
+        имя и заменяет ссылки на старое имя в настройках остальных файлов."""
+        if old_name in self.broadcast:
+            self.broadcast[new_name] = self.broadcast.pop(old_name)
+        if old_name in self.receive:
+            self.receive[new_name] = self.receive.pop(old_name)
+        for cfg in self.broadcast.values():
+            if isinstance(cfg.targets, list):
+                cfg.targets = [new_name if t == old_name else t for t in cfg.targets]
+        for cfg in self.receive.values():
+            cfg.sources = [new_name if s == old_name else s for s in cfg.sources]
+            for key in (cfg.numbers, cfg.bools):
+                if old_name in key:
+                    key[new_name] = key.pop(old_name)
+
+    def save(self, path: Path | None = None) -> None:
+        """Сохраняет метаданные проекта (имя, конфигурация трансляции/приёма) в
+        `project.json` внутри папки проекта. Сами lua-файлы не трогает —
+        см. `write_file`/`write_all_files`."""
+        target = Path(path) if path is not None else self.path
+        if target is None:
+            raise ValueError(t("project.no_folder"))
+        target.mkdir(parents=True, exist_ok=True)
+        data = {
+            "name": self.name,
+            # Нетронутые (равные дефолту) записи не пишутся — иначе любой проект
+            # обрастал бы шумом в JSON просто за счёт того, что файл существует.
+            "broadcast": {f: asdict(cfg) for f, cfg in self.broadcast.items() if cfg != BroadcastConfig()},
+            "receive": {f: asdict(cfg) for f, cfg in self.receive.items() if cfg != ReceiveConfig()},
+            "inputs": {f: asdict(cfg) for f, cfg in self.inputs.items() if cfg.numbers or cfg.bools},
+            "output_names": {f: asdict(cfg) for f, cfg in self.output_names.items() if cfg.numbers or cfg.bools},
+            "touchscreen": {
+                f: asdict(cfg)
+                for f, cfg in self.touchscreen.items()
+                if cfg.enabled or cfg.second_enabled or cfg.broadcast_screen_size
+            },
+            "custom_palette": list(self.custom_palette),
+            "monitor_size": list(self.monitor_size) if self.monitor_size else None,
+        }
+        (target / METADATA_FILENAME).write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+        self.path = target
+
+    @staticmethod
+    def _normalize(filename: str) -> str:
+        filename = filename.strip()
+        if not filename.lower().endswith(".lua"):
+            filename += ".lua"
+        return filename
+
+    @classmethod
+    def create(cls, path: Path, name: str) -> "Project":
+        path = Path(path)
+        project = cls(name=name, path=path, files={"main.lua": DEFAULT_LUA_TEMPLATE})
+        project.save()
+        project.write_all_files()
+        return project
+
+    @classmethod
+    def new_unsaved(cls, name: str = None) -> "Project":
+        """Создаёт проект только в памяти — без папки на диске (пока не сохранён)."""
+        return cls(name=name or t("project.new_project"), path=None, files={"main.lua": DEFAULT_LUA_TEMPLATE})
+
+    @classmethod
+    def open(cls, path: Path) -> "Project":
+        """Открывает папку проекта: `.lua`-файлы читаются прямо из неё (можно
+        открыть даже папку, никогда не тронутую этим приложением — просто
+        набор lua-файлов), метаданные — из `project.json`, если он есть.
+        В пустой папке создаётся новый `main.lua` (проект никогда не бывает
+        без файлов)."""
+        path = Path(path)
+        if not path.is_dir():
+            raise ValueError(t("project.not_folder", path=path))
+
+        metadata_path = path / METADATA_FILENAME
+        if metadata_path.exists():
+            data = json.loads(metadata_path.read_text(encoding="utf-8"))
+            name = data.get("name") or path.name
+            broadcast = {f: BroadcastConfig(**d) for f, d in (data.get("broadcast") or {}).items()}
+            receive = {f: ReceiveConfig(**d) for f, d in (data.get("receive") or {}).items()}
+            inputs = {f: InputsConfig(**d) for f, d in (data.get("inputs") or {}).items()}
+            output_names = {f: OutputNamesConfig(**d) for f, d in (data.get("output_names") or {}).items()}
+            touchscreen = {f: TouchscreenConfig(**d) for f, d in (data.get("touchscreen") or {}).items()}
+            custom_palette = list(data.get("custom_palette") or [])
+            monitor_size_raw = data.get("monitor_size")
+            monitor_size = list(monitor_size_raw) if monitor_size_raw else None
+        else:
+            name = path.name
+            broadcast = {}
+            receive = {}
+            inputs = {}
+            output_names = {}
+            touchscreen = {}
+            custom_palette = []
+            monitor_size = None
+
+        files = {lua_path.name: lua_path.read_text(encoding="utf-8") for lua_path in sorted(path.glob("*.lua"))}
+        if not files:
+            files = {"main.lua": DEFAULT_LUA_TEMPLATE}
+        return cls(
+            name=name,
+            path=path,
+            files=files,
+            broadcast=broadcast,
+            receive=receive,
+            inputs=inputs,
+            output_names=output_names,
+            touchscreen=touchscreen,
+            custom_palette=custom_palette,
+            monitor_size=monitor_size,
+        )
