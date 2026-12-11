@@ -1,0 +1,8 @@
+__pycache__/
+*.pyc
+.venv/
+config/settings.ini
+.pytest_cache/
+build/
+dist/
+StormworksIDE.rar
