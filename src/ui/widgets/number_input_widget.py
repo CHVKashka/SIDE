@@ -4,6 +4,8 @@
 (или спинбокс при «точном значении»), справа кнопки «настройки» и «удалить».
 """
 
+import math
+
 from PyQt6.QtCore import QSize, Qt, pyqtSignal
 from PyQt6.QtWidgets import (
     QCheckBox,
@@ -34,7 +36,13 @@ def clamp(value: float, minimum: float, maximum: float) -> float:
 
 
 def format_number(value: float) -> str:
-    """Компактный вывод: целые без дробной части, дробные с точностью 6 знаков."""
+    """Компактный вывод: целые без дробной части, дробные с точностью 6 знаков.
+
+    NaN/±Inf (в Lua это `0/0` и `1/0` — например, деление на длину нулевого
+    вектора) выводятся как есть: `int()` от них бросается, а необработанное
+    исключение в слоте тика PyQt аварийно завершает всё приложение."""
+    if not math.isfinite(value):
+        return str(value)
     if value == int(value) and abs(value) < 1e15:
         return str(int(value))
     return f"{value:.6g}"

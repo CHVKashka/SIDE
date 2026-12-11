@@ -26,8 +26,13 @@ class LuaRuntime:
             g[name] = None
 
     def _install_print(self) -> None:
+        # rawequal из ЭТОГО рантайма: сравнить две Lua-таблицы на «одна и та
+        # же» из Python иначе нельзя (см. `_format_lua_table`), а обёртки
+        # разных рантаймов lupa смешивать запрещает.
+        rawequal = self._runtime.globals()["rawequal"]
+
         def lua_print(*args) -> None:
-            self._on_print(" ".join(_lua_tostring(arg) for arg in args))
+            self._on_print(" ".join(_lua_tostring(arg, _rawequal=rawequal) for arg in args))
 
         self._runtime.globals()["print"] = lua_print
 
@@ -67,13 +72,13 @@ class LuaRuntime:
             raise LuaError(str(error)) from error
 
 
-def _lua_tostring(value: object, _seen: frozenset = frozenset()) -> str:
+def _lua_tostring(value: object, _seen: tuple = (), _rawequal=None) -> str:
     if value is None:
         return "nil"
     if isinstance(value, bool):
         return "true" if value else "false"
     if _looks_like_lua_table(value):
-        return _format_lua_table(value, _seen)
+        return _format_lua_table(value, _seen, _rawequal)
     return str(value)
 
 
@@ -88,14 +93,21 @@ def _looks_like_lua_table(value: object) -> bool:
     )
 
 
-def _format_lua_table(table, seen: frozenset) -> str:
+def _format_lua_table(table, seen: tuple, rawequal) -> str:
     """Читаемое представление Lua-таблицы для print(): массивы как `{1, 2, 3}`,
     остальные — как `{key=value, ...}`. Защита от циклических ссылок и
-    слишком глубокой вложенности."""
-    table_id = id(table)
-    if table_id in seen or len(seen) > 8:
+    слишком глубокой вложенности.
+
+    `seen` — сами таблицы-предки (а не их id): каждое обращение из Python к
+    вложенной таблице даёт НОВУЮ обёртку lupa — у двух обёрток одной таблицы
+    разные `is`/`==`/`hash`/`id()`, поэтому множество идентификаторов никогда
+    не находило цикл (`t.self = t` раскручивался до лимита глубины). Сравнить
+    таблицы может только сам Lua (`rawequal`), при этом держать обёртки
+    предков в `seen` нужно и для него: пока идут сравнения, таблицы должны
+    оставаться живыми."""
+    if len(seen) > 8 or any(rawequal(table, ancestor) for ancestor in seen):
         return "{...}"
-    seen = seen | {table_id}
+    seen = (*seen, table)
 
     items = list(table.items())
     array_length = len(table)
@@ -105,7 +117,7 @@ def _format_lua_table(table, seen: frozenset) -> str:
 
     if is_array:
         values = [table[index] for index in range(1, array_length + 1)]
-        return "{" + ", ".join(_lua_tostring(value, seen) for value in values) + "}"
+        return "{" + ", ".join(_lua_tostring(value, seen, rawequal) for value in values) + "}"
 
-    parts = [f"{key}={_lua_tostring(value, seen)}" for key, value in items]
+    parts = [f"{key}={_lua_tostring(value, seen, rawequal)}" for key, value in items]
     return "{" + ", ".join(parts) + "}"

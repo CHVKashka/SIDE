@@ -234,6 +234,13 @@ class _TileWorker(QThread):
         self._queue.put((cx, cz, tile, moon, colors_key, overrides))
 
     def stop(self) -> None:
+        # Невыполненные запросы выбрасываются: поток берёт их из очереди строго
+        # по порядку и без этого успел бы дорендерить все ячейки, накопившиеся
+        # при дальнем зуме (в раскладке их больше двух тысяч, по несколько
+        # десятков мс каждая) — `shutdown()` не дождался бы конца за отведённые
+        # 3 секунды, и поток оказался бы уничтожен всё ещё запущенным.
+        with self._queue.mutex:
+            self._queue.queue.clear()
         self._queue.put(None)
 
     def run(self) -> None:
@@ -351,6 +358,17 @@ class DuckyMapRenderer(QObject):
 
 
 _singleton: DuckyMapRenderer | None = None
+
+
+def shutdown_map_renderer() -> None:
+    """Останавливает фоновый поток рендера общего рендерера перед выходом
+    из приложения (см. `MainWindow.closeEvent`). Без этого поток, ждущий
+    запросы в `queue.get()`, уничтожается всё ещё запущенным при разборе
+    модуля на выходе интерпретатора — Qt считает это фатальным
+    («QThread: Destroyed while thread is still running», abort). Если
+    симуляцию ни разу не запускали и рендерер не создавался — ничего не делает."""
+    if _singleton is not None:
+        _singleton.shutdown()
 
 
 def get_map_renderer() -> DuckyMapRenderer:

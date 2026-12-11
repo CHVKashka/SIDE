@@ -116,11 +116,10 @@ class Simulator:
         """
         self.tick_count = 0
         self._loaded = False
-        # Новый запуск — карточки выходов показывают только записанные каналы.
-        self.input_bank.written_numbers.clear()
-        self.input_bank.written_bools.clear()
-        self.output_bank.written_numbers.clear()
-        self.output_bank.written_bools.clear()
+        # Новый запуск — каналы снова 0/False, карточки выходов показывают
+        # только то, что записано уже в этом запуске.
+        self.input_bank.reset()
+        self.output_bank.reset()
         # История задержки тоже начинается заново — сброшенный output_bank
         # (всё 0/False) становится единственным снимком "до первого тика".
         self._numbers_history.clear()

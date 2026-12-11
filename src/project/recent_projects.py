@@ -24,7 +24,9 @@ def get_recent_projects() -> list[Path]:
         raw_paths = json.loads(raw)
     except (TypeError, ValueError):
         return []
-    valid = [path for path in (Path(p) for p in raw_paths) if is_valid_project(path)]
+    if not isinstance(raw_paths, list):
+        return []
+    valid = [path for path in (Path(p) for p in raw_paths if isinstance(p, str)) if is_valid_project(path)]
     if len(valid) != len(raw_paths):
         get_settings().setValue(RECENT_PROJECTS_SETTING, json.dumps([str(p) for p in valid]))
     return valid

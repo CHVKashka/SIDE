@@ -30,6 +30,7 @@ from PyQt6.QtWidgets import (
     QWidget,
 )
 
+from src.engine.map.map_renderer import shutdown_map_renderer
 from src.engine.runtime.simulator_network import SimulatorNetwork, compute_active_connections
 from src.lua import libraries
 from src.project import recent_projects
@@ -1011,6 +1012,24 @@ class MainWindow(QMainWindow):
             event.ignore()
             return
         event.accept()
+        # Фильтр на QApplication (ресайз с краёв + наведение вкладок тулбара)
+        # снимается явно: без этого он продолжает получать события, пока Qt
+        # разрушает дочерние виджеты окна уже после того, как Python-обёртка
+        # окна начала размонтироваться (последовательность в main.py), и
+        # обращение к self.file_button из eventFilter бросает AttributeError —
+        # а необработанное исключение из eventFilter аварийно завершает
+        # процесс. Проявлялось на выходе после запущенной симуляции.
+        app = QApplication.instance()
+        if app is not None:
+            app.removeEventFilter(self)
+        # Фоновый поток рендера карты живёт в общем синглтоне (переживает
+        # пересоздание Simulator-ов, см. `get_map_renderer`) — его никто не
+        # останавливает вместе с окном. Без явной остановки он уничтожается
+        # всё ещё запущенным при выходе из приложения, и Qt аварийно
+        # завершает процесс («QThread: Destroyed while thread is still
+        # running») — именно так приложение падало на выходе после любого
+        # запуска симуляции.
+        shutdown_map_renderer()
 
     def _confirm_close(self) -> bool:
         """True — окно можно закрыть. При несохранённых изменениях спрашиваем:

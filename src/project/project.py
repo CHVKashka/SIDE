@@ -1,5 +1,5 @@
 import json
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 
 from src.i18n import t
@@ -96,6 +96,33 @@ class TouchscreenConfig:
     broadcast_screen_size: bool = False
     broadcast_x_channel: int = 5
     broadcast_y_channel: int = 6
+
+
+def _load_configs(config_type, raw: object) -> dict:
+    """`имя_файла -> конфиг` по словарю из `project.json`.
+
+    Неизвестные поля (файл, сохранённый более новой версией IDE) и записи не
+    того типа пропускаются, а не роняют открытие проекта: метаданные —
+    необязательная надстройка над папкой с lua-файлами. При старте последний
+    проект открывается автоматически прямо в конструкторе окна, поэтому
+    исключение здесь (TypeError от dataclass) означало, что приложение
+    вообще не запускается, пока файл не исправишь руками."""
+    field_names = {f.name for f in fields(config_type)}
+    if not isinstance(raw, dict):
+        return {}
+    return {
+        filename: config_type(**{key: value for key, value in entry.items() if key in field_names})
+        for filename, entry in raw.items()
+        if isinstance(entry, dict)
+    }
+
+
+def _parse_monitor_size(raw: object) -> list[int] | None:
+    """Размер экрана из `project.json`: только пара целых, иначе `None`
+    (док монитора подставит свой дефолт — как у проекта без сохранённого размера)."""
+    if isinstance(raw, (list, tuple)) and len(raw) == 2 and all(isinstance(v, int) for v in raw):
+        return [raw[0], raw[1]]
+    return None
 
 
 @dataclass
@@ -358,15 +385,17 @@ class Project:
         metadata_path = path / METADATA_FILENAME
         if metadata_path.exists():
             data = json.loads(metadata_path.read_text(encoding="utf-8"))
-            name = data.get("name") or path.name
-            broadcast = {f: BroadcastConfig(**d) for f, d in (data.get("broadcast") or {}).items()}
-            receive = {f: ReceiveConfig(**d) for f, d in (data.get("receive") or {}).items()}
-            inputs = {f: InputsConfig(**d) for f, d in (data.get("inputs") or {}).items()}
-            output_names = {f: OutputNamesConfig(**d) for f, d in (data.get("output_names") or {}).items()}
-            touchscreen = {f: TouchscreenConfig(**d) for f, d in (data.get("touchscreen") or {}).items()}
-            custom_palette = list(data.get("custom_palette") or [])
-            monitor_size_raw = data.get("monitor_size")
-            monitor_size = list(monitor_size_raw) if monitor_size_raw else None
+            if not isinstance(data, dict):
+                data = {}
+            name = str(data.get("name") or path.name)
+            broadcast = _load_configs(BroadcastConfig, data.get("broadcast"))
+            receive = _load_configs(ReceiveConfig, data.get("receive"))
+            inputs = _load_configs(InputsConfig, data.get("inputs"))
+            output_names = _load_configs(OutputNamesConfig, data.get("output_names"))
+            touchscreen = _load_configs(TouchscreenConfig, data.get("touchscreen"))
+            raw_palette = data.get("custom_palette")
+            custom_palette = [str(color) for color in raw_palette] if isinstance(raw_palette, list) else []
+            monitor_size = _parse_monitor_size(data.get("monitor_size"))
         else:
             name = path.name
             broadcast = {}

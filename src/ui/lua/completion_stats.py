@@ -43,7 +43,10 @@ def _load() -> dict[str, dict[str, int]]:
                 data[str(member_of)] = {
                     str(name): int(count)
                     for name, count in counts.items()
-                    if isinstance(count, (int, float)) and int(count) > 0
+                    # Только настоящие целые: необработанное исключение при
+                    # чтении настроек роняло автонабор (int() бросается и на
+                    # NaN, который json.loads принимает).
+                    if isinstance(count, int) and count > 0
                 }
     _cache = data
     return data

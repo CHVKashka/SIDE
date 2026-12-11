@@ -120,6 +120,14 @@ def _slugify(label: str) -> str:
     return slug or "group"
 
 
+# Группа с тем же ключом из стартового набора — источник флагов (word_boundary/
+# bold/italic) для записей темы, в которых их нет: старые темы сохранились без
+# этих полей (до фикса to_theme_dict их вообще не записывали), и загрузка
+# такой темы не должна молча лишать ключевые слова границ слов, а комментарии —
+# курсива.
+_DEFAULT_GROUP_BY_KEY: dict[str, HighlightGroupDefault] = {default.key: default for default in DEFAULT_GROUPS}
+
+
 def _build_word_pattern(words: list[str], boundary: bool) -> QRegularExpression:
     escaped = sorted({re.escape(word) for word in words if word.strip()}, key=len, reverse=True)
     body = "|".join(escaped)
@@ -384,12 +392,18 @@ class LuaSyntaxHighlighter(QSyntaxHighlighter):
         """Сериализует текущий набор групп для сохранения в JSON темы."""
         groups = []
         for key, label in self._labels.items():
+            fmt = self._formats[key]
             entry: dict = {"key": key, "label": label, "color": self.color_for(key).name()}
+            if fmt.fontWeight() == QFont.Weight.Bold:
+                entry["bold"] = True
+            if fmt.fontItalic():
+                entry["italic"] = True
             if key in self._parameter_groups:
                 entry["kind"] = "parameters"
             elif key in self._word_lists:
                 entry["words"] = list(self._word_lists[key])
-            else:
+                entry["word_boundary"] = self._boundary.get(key, False)
+            elif key in self._regex_groups:
                 entry["pattern"] = self._regex_groups[key].pattern()
             groups.append(entry)
         return {"groups": groups}
@@ -426,9 +440,14 @@ class LuaSyntaxHighlighter(QSyntaxHighlighter):
             key = group.get("key")
             if not key:
                 continue
+            default = _DEFAULT_GROUP_BY_KEY.get(key)
             label = group.get("label") or key
             color = group.get("color") or "#FFFFFF"
-            self._formats[key] = self._make_format(color, bold=group.get("bold", False), italic=group.get("italic", False))
+            self._formats[key] = self._make_format(
+                color,
+                bold=group.get("bold", default.bold if default else False),
+                italic=group.get("italic", default.italic if default else False),
+            )
             self._labels[key] = label
 
             if group.get("kind") == "parameters":
@@ -438,7 +457,7 @@ class LuaSyntaxHighlighter(QSyntaxHighlighter):
             words = group.get("words")
             pattern = group.get("pattern")
             if words:
-                boundary = group.get("word_boundary", False)
+                boundary = group.get("word_boundary", default.word_boundary if default else False)
                 self._word_lists[key] = list(words)
                 self._boundary[key] = boundary
                 self._patterns[key] = _build_word_pattern(words, boundary)
@@ -446,8 +465,17 @@ class LuaSyntaxHighlighter(QSyntaxHighlighter):
                 regex = QRegularExpression(pattern)
                 if regex.isValid():
                     self._regex_groups[key] = regex
-                else:
-                    self._patterns[key] = _build_word_pattern([re.escape(pattern)], False)
+                elif pattern.strip():
+                    # Недопустимое выражение (файл правили руками, или его
+                    # сохранила версия Qt с другим PCRE) — не ронять загрузку
+                    # темы: группа становится обычной словарной с одним
+                    # «словом» (литеральный поиск этого текста). Раньше она
+                    # попадала только в `_patterns`, из-за чего `to_theme_dict`
+                    # падал с KeyError на кнопке «Сохранить в тему», а в
+                    # настройках у группы не было кнопки правки.
+                    self._word_lists[key] = [pattern]
+                    self._boundary[key] = False
+                    self._patterns[key] = _build_word_pattern([pattern], False)
 
         self._rebuild_token_rules()
         self.rehighlight()

@@ -42,6 +42,14 @@ class ChannelBank:
         self.written_numbers: set[int] = set()
         self.written_bools: set[int] = set()
 
+    def reset(self) -> None:
+        """Все каналы — снова 0/False, как у только что созданного банка; список
+        записанных каналов очищается (новый запуск симуляции)."""
+        self.bools[:] = [False] * self.size
+        self.numbers[:] = [0.0] * self.size
+        self.written_numbers.clear()
+        self.written_bools.clear()
+
     def get_bool(self, channel: int) -> bool:
         index = int(channel) - 1
         return self.bools[index] if 0 <= index < self.size else False

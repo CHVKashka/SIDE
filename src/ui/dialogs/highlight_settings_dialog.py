@@ -216,7 +216,7 @@ class HighlightSettingsDialog(QDialog):
         списке (можно выбрать существующую или ввести название новой)."""
         name = self.theme_combo.currentText().strip() or t(CURRENT_THEME_FALLBACK_NAME)
 
-        theme = theme_manager.load_theme(name) if name in theme_manager.list_themes() else theme_manager.load_active_theme()
+        theme = theme_manager.try_load_theme(name) if name in theme_manager.list_themes() else theme_manager.load_active_theme()
         theme["highlighter"] = self._highlighter.to_theme_dict()
         theme_manager.save_theme(name, theme)
         theme_manager.set_active_theme_name(name)

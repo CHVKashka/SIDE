@@ -76,6 +76,29 @@ MEMBER_ASSIGN_PATTERN = re.compile(r"\b([A-Za-z_]\w*)[.:]([A-Za-z_]\w*)\s*=")
 ALIAS_PATTERN = re.compile(r"\b(?:local\s+)?([A-Za-z_]\w*)\s*=\s*([A-Za-z_]\w*)\s*$", re.MULTILINE)
 
 
+def _long_bracket_close(text: str, open_index: int) -> str | None:
+    """Закрывающая скобка длинной скобки, чья открывающая `[` стоит на
+    `open_index`, иначе None — в частности, для `--[note]`, где после `[` нет
+    ни `[`, ни `=`: это обычный однострочный комментарий, а не начало длинного
+    (та же логика, что в `src.lua.libraries._long_bracket_close`)."""
+    if text[open_index : open_index + 1] != "[":
+        return None
+    k = open_index + 1
+    while k < len(text) and text[k] == "=":
+        k += 1
+    if text[k : k + 1] == "[":
+        return "]" + "=" * (k - open_index - 1) + "]"
+    return None
+
+
+def _skip_long_string(text: str, start: int) -> int:
+    """Индекс за концом длинной строки `[[...]]`/`[=[...]=]` с открывающей
+    скобкой на `start`."""
+    close = _long_bracket_close(text, start)
+    end = text.find(close, start + 2)
+    return len(text) if end == -1 else end + len(close)
+
+
 class LineNumberArea(QWidget):
     """Гуттер с номерами строк. Цвета настраиваются через QSS (`qproperty-*`),
     селектор по типу — `LineNumberArea { qproperty-backgroundColor: ...; }`.
@@ -1163,7 +1186,8 @@ class CodeEditor(QPlainTextEdit):
     @staticmethod
     def _skip_expr(text: str, start: int) -> int:
         """Пропускает выражение-значение поля таблицы до следующей запятой
-        верхнего уровня (с учётом строк и вложенных `{ }`)."""
+        верхнего уровня (с учётом строк и вложенных скобок — включая `()`:
+        запятая внутри вызова функции значением поля не заканчивается)."""
         depth = 0
         in_string = None
         i = start
@@ -1178,9 +1202,9 @@ class CodeEditor(QPlainTextEdit):
                     in_string = None
             elif ch in "\"'":
                 in_string = ch
-            elif ch == "{":
+            elif ch in "([{":
                 depth += 1
-            elif ch == "}":
+            elif ch in ")]}":
                 depth -= 1
                 if depth < 0:
                     return i + 1
@@ -1224,14 +1248,9 @@ class CodeEditor(QPlainTextEdit):
         while i < n:
             ch = text[i]
             if ch == "-" and i + 1 < n and text[i + 1] == "-":
-                if i + 2 < n and text[i + 2] == "[":
-                    level = 0
-                    k = i + 3
-                    while k < n and text[k] == "=":
-                        level += 1
-                        k += 1
-                    close = "]" + "=" * level + "]"
-                    idx = text.find(close, k)
+                close = _long_bracket_close(text, i + 2)
+                if close is not None:
+                    idx = text.find(close, i + 3)
                     i = n if idx == -1 else idx + len(close)
                 else:
                     nl = text.find("\n", i)
@@ -1252,6 +1271,10 @@ class CodeEditor(QPlainTextEdit):
                         break
                     result.append(" ")
                     i += 1
+                continue
+            if ch == "[" and _long_bracket_close(text, i) is not None:
+                result.append(" ")  # длинная строка — тоже литерал
+                i = _skip_long_string(text, i)
                 continue
             result.append(ch)
             i += 1

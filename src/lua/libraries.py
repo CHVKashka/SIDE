@@ -120,6 +120,30 @@ def rename_library(old_name: str, new_name: str) -> str:
     return real
 
 
+def _long_bracket_close(text: str, open_index: int) -> str | None:
+    """Закрывающая скобка длинной скобки, чья открывающая `[` стоит на
+    `open_index` (`]]`, `]=]`, …), иначе None — в частности, для `--[note]`,
+    где после `[` нет ни `[`, ни `=`: это обычный однострочный комментарий,
+    а не начало длинного (раньше поиск несуществующего `[]` «съедал» весь
+    остаток файла, и все функции ниже пропадали из автонабора/вставки)."""
+    if text[open_index : open_index + 1] != "[":
+        return None
+    k = open_index + 1
+    while k < len(text) and text[k] == "=":
+        k += 1
+    if text[k : k + 1] == "[":
+        return "]" + "=" * (k - open_index - 1) + "]"
+    return None
+
+
+def _skip_long_string(text: str, start: int) -> int:
+    """Индекс за концом длинной строки `[[...]]`/`[=[...]=]`, открывающая
+    скобка которой стоит на `start`."""
+    close = _long_bracket_close(text, start)
+    end = text.find(close, start + 2)
+    return len(text) if end == -1 else end + len(close)
+
+
 def _strip_comments_and_strings(text: str) -> str:
     """Текст без комментариев и с пробелами на месте строковых литералов —
     чтобы идентификаторы не находились внутри комментариев и строк."""
@@ -128,18 +152,7 @@ def _strip_comments_and_strings(text: str) -> str:
     while i < n:
         ch = text[i]
         if ch == "-" and text[i : i + 2] == "--":
-            if text[i : i + 3] == "--[":
-                level = 0
-                k = i + 3
-                while k < n and text[k] == "=":
-                    level += 1
-                    k += 1
-                close = "]" + "=" * level + "]"
-                end = text.find(close, k)
-                i = n if end == -1 else end + len(close)
-            else:
-                nl = text.find("\n", i)
-                i = n if nl == -1 else nl + 1
+            i = _skip_comment(text, i)
             continue
         if ch in "\"'":
             out.append(" ")
@@ -152,6 +165,10 @@ def _strip_comments_and_strings(text: str) -> str:
                     i += 1
                     break
                 i += 1
+            continue
+        if ch == "[" and _long_bracket_close(text, i) is not None:
+            out.append(" ")  # длинная строка — такой же литерал, как "…"/'…'
+            i = _skip_long_string(text, i)
             continue
         out.append(ch)
         i += 1
@@ -189,21 +206,22 @@ def _strip_comments_only(text: str) -> str:
                     break
                 i += 1
             continue
+        if ch == "[" and _long_bracket_close(text, i) is not None:
+            # Длинная строка — такой же литерал, как "…": её содержимое не
+            # может быть командой include (шаблон принимает только кавычки).
+            out.append(" ")
+            i = _skip_long_string(text, i)
+            continue
         out.append(ch)
         i += 1
     return "".join(out)
 
 
 def _skip_comment(text: str, start: int) -> int:
-    """Индекс за концом комментария, начинающегося на `start`."""
-    if text[start : start + 3] == "--[":
-        level = 0
-        k = start + 3
-        while k < len(text) and text[k] == "=":
-            level += 1
-            k += 1
-        close = "]" + "=" * level + "]"
-        end = text.find(close, k)
+    """Индекс за концом комментария, начинающегося на `start` (`--`)."""
+    close = _long_bracket_close(text, start + 2)
+    if close is not None:
+        end = text.find(close, start + 3)
         return len(text) if end == -1 else end + len(close)
     nl = text.find("\n", start)
     return len(text) if nl == -1 else nl + 1
@@ -211,8 +229,8 @@ def _skip_comment(text: str, start: int) -> int:
 
 def parse_functions(content: str) -> dict[str, str]:
     """Имя -> полный текст определения для верхнеуровневых функций библиотеки
-    (от начала строки `function ...` до закрывающего `end`), включая
-    `local function`. Вложенные и анонимные функции не извлекаются."""
+    (от `function` — вместе с `local`, если он есть, — до закрывающего `end`),
+    включая `local function`. Вложенные и анонимные функции не извлекаются."""
     functions: dict[str, str] = {}
     current: tuple[str, int] | None = None
     depth = 0
@@ -234,6 +252,9 @@ def parse_functions(content: str) -> dict[str, str]:
                     break
                 i += 1
             continue
+        if ch == "[" and _long_bracket_close(content, i) is not None:
+            i = _skip_long_string(content, i)
+            continue
         if ch.isalpha() or ch == "_":
             j = i
             while j < n and (content[j].isalnum() or content[j] == "_"):
@@ -243,8 +264,16 @@ def parse_functions(content: str) -> dict[str, str]:
                 if word == "function" and depth == 0:
                     match = re.match(r"\s+([A-Za-z_]\w*)\s*\(", content[j:])
                     if match:
-                        line_start = content.rfind("\n", 0, i) + 1
-                        current = (match.group(1), line_start)
+                        # Текст определения начинается с самого `function`, а
+                        # не с начала строки: иначе для двух функций на одной
+                        # строке (`function a() end function b() end`) в текст
+                        # второй попадала бы первая — и вставлялась бы вместе с
+                        # ней, и тянула бы её зависимости. `local` перед
+                        # `function` — часть того же определения, его берём.
+                        start = i
+                        if re.fullmatch(r"[ \t]*local[ \t]+", content[content.rfind("\n", 0, i) + 1:i]):
+                            start = content.rfind("\n", 0, i) + 1
+                        current = (match.group(1), start)
                 depth += 1
                 i = j
                 continue

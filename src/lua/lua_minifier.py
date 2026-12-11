@@ -75,6 +75,10 @@ _CONTINUE = frozenset(
 
 _WORDLIKE = frozenset({"name", "number", "string"})
 
+# Двухсимвольные начала лексем, которые могут возникнуть только на стыке двух
+# токенов (внутри одного токена их уже разобрал `_significant_tokens`).
+_MERGING_STARTS = frozenset({"--", "//", "~=", "..", "<<", "<=", ">>", ">=", "==", "[[", "::"})
+
 
 def _iter_short_names():
     alphabet = "abcdefghijklmnopqrstuvwxyz"
@@ -221,10 +225,21 @@ def _significant_tokens(text: str):
 
 
 def _need_space(prev_kind, prev_value, cur_kind, cur_value) -> bool:
-    if prev_kind == "number" and cur_kind == "symbol" and cur_value == "..":
-        return True  # `1..2` — недопустимая запись числа, нужен пробел
     if prev_kind in _WORDLIKE and cur_kind in _WORDLIKE:
         return True
+    # Lua читает лексемы жадно, слева направо, поэтому некоторые пары токенов
+    # нельзя писать вплотную — склейка превращается в ДРУГИЕ токены:
+    #   `- -`   → `--`   комментарий вместо двух минусов (`a - -b`);
+    #   `.. .5` → `...5` многоточие вместо конкатенации с 0.5;
+    #   `.. ...`→ `....` то же с vararg (`"x" .. ...`);
+    #   `[ [[`  → `[[[`  длинная строка вместо индекса длинной строкой;
+    #   `/ /`, `~ =`, `< <`, `= =`, `: :` … — в `//`, `~=`, `<<`, `==`, `::`.
+    # Проверяется именно стык последних/первых символов: если он начинается с
+    # одной из двухсимвольных лексем ниже, первая «дотягивается» до второй.
+    if prev_value and cur_value and prev_value[-1] + cur_value[0] in _MERGING_STARTS:
+        return True
+    if prev_kind == "number" and cur_kind == "symbol" and cur_value.startswith("."):
+        return True  # `1..2` — цифра забирает точку себе, нужен пробел
     return False
 
 
@@ -432,7 +447,17 @@ class _HardEmitter:
             self.for_vars[value] = short
             return short
         if self.constructor and self.constructor[-1]:
-            return None  # ключ таблицы `{key = ...}` / шорткат `{key}`
+            # Имя в начале поля таблицы — ключ только если за ним сразу идёт
+            # `=` (`{key = value}`). Иначе это начало выражения-ЗНАЧЕНИЯ
+            # (`{x + y}`, `{f(x)}`, `{x.y}`), и его нужно переименовывать как
+            # обычную ссылку: пропущенное переименование оставляло старое имя,
+            # по которому после переименования остальных вхождений оставался
+            # лишь неопределённый глобал. Голый `{x}` защищён отдельно
+            # (`_shorthand_keys` → `no_rename`).
+            nxt = self.tokens[index + 1] if index + 1 < len(self.tokens) else None
+            if nxt is not None and nxt[0] == "symbol" and nxt[1] == "=":
+                return None
+            self.constructor[-1] = False
         if self.pending_local_function:
             self.pending_local_function = False
             return self._declare(value)

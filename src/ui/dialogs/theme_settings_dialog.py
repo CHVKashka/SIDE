@@ -176,7 +176,7 @@ class ThemeSettingsDialog(QDialog):
         if not name:
             return
 
-        self._theme = theme_manager.load_theme(name)
+        self._theme = theme_manager.try_load_theme(name)
         theme_manager.set_active_theme_name(name)
         self.name_edit.setText(name)
         for key in self._buttons:

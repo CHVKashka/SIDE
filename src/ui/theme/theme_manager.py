@@ -29,6 +29,8 @@ def save_theme(name: str, theme: dict[str, str]) -> None:
 
 def load_theme(name: str) -> dict[str, str]:
     data = json.loads(_path_for(name).read_text(encoding="utf-8"))
+    if not isinstance(data, dict):
+        raise ValueError(f"theme file must contain a JSON object: {name}")
     return {**DEFAULT_THEME, **data}
 
 
@@ -48,11 +50,21 @@ def set_active_theme_name(name: str | None) -> None:
         settings.setValue(ACTIVE_THEME_SETTING, name)
 
 
+def try_load_theme(name: str) -> dict[str, str]:
+    """`load_theme`, но битый или нечитаемый файл темы не бросается наружу, а
+    даёт заводскую тему. Файл мог дозаписаться не полностью при аварийном
+    завершении или быть испорчен при правке руками; вызывающий код — это
+    `main()` до создания окна и слоты кнопок диалогов темы/подсветки, где
+    необработанное исключение означало бы невозможность запустить
+    приложение или его аварийное завершение."""
+    try:
+        return load_theme(name)
+    except (OSError, ValueError, TypeError):
+        return dict(DEFAULT_THEME)
+
+
 def load_active_theme() -> dict[str, str]:
+    """Активная тема или заводская (см. `try_load_theme`). Имя активной темы
+    при этом не сбрасывается — после починки файла выбор восстановится."""
     name = get_active_theme_name()
-    if name:
-        try:
-            return load_theme(name)
-        except OSError:
-            pass
-    return dict(DEFAULT_THEME)
+    return try_load_theme(name) if name else dict(DEFAULT_THEME)
