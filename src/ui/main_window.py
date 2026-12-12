@@ -14,6 +14,7 @@ from PyQt6.QtGui import (
     QPainterPath,
     QPen,
     QRegion,
+    QTextCursor,
 )
 from PyQt6.QtWidgets import (
     QApplication,
@@ -45,6 +46,7 @@ from src.modules.monitor_dock import MonitorDock
 from src.modules.output_dock import OutputDock
 from src.modules.project_tree_dock import ProjectTreeDock
 from src.project.project import BroadcastConfig, Project, ReceiveConfig, TouchscreenConfig
+from src.ui.win_native_frame import disable_native_frame, enable_native_frame
 from src.ui.dialogs.api_help_dialog import ApiHelpDialog
 from src.ui.dialogs.channel_picker_dialog import ChannelPickerDialog
 from src.ui.dialogs.highlight_settings_dialog import HighlightSettingsDialog
@@ -224,6 +226,24 @@ class MainWindow(QMainWindow):
         QApplication.instance().installEventFilter(self)
         self._setup_docks()
         self._load_initial_project()
+
+        # Нативная рамка Windows (Aero Snap при перетаскивании + ресайв краёв
+        # средствами самой системы) включается при первом показе окна —
+        # см. showEvent и src.ui.win_native_frame. Пока не включена (не
+        # Windows/offscreen), работает ручной ресайв из eventFilter.
+        self._native_frame_applied = False
+        # Ctrl+B — показать/скрыть дерево проекта (как боковую панель в
+        # браузерных IDE). Действие уже есть в меню "Вид" (toggleViewAction
+        # дока, см. _register_dock) — ярлык на нём работает во всём окне.
+        self.project_tree_dock.toggleViewAction().setShortcut(QKeySequence("Ctrl+B"))
+
+        # Автообновление файлов, изменённых внешним редактором: раз в секунду
+        # сверяем папку проекта с памятью (см. _scan_external_changes).
+        self._disk_state: dict[str, tuple[int, int]] = {}
+        self._external_scan_timer = QTimer(self)
+        self._external_scan_timer.setInterval(1000)
+        self._external_scan_timer.timeout.connect(self._scan_external_changes)
+        self._external_scan_timer.start()
 
         self._refresh_libraries_dock()
         self._refresh_library_completions_and_highlight()
@@ -752,6 +772,14 @@ class MainWindow(QMainWindow):
         else:
             self.showMaximized()
 
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        # Нативная рамка ставится при первом показе: winId() становится
+        # настоящим HWND только у показанного окна (в offscreen-тестах
+        # останется False — см. _native_frame_applied в __init__).
+        if not self._native_frame_applied:
+            self._native_frame_applied = enable_native_frame(self)
+
     def changeEvent(self, event) -> None:
         if event.type() == QEvent.Type.WindowStateChange:
             maximized = self.isMaximized()
@@ -943,19 +971,24 @@ class MainWindow(QMainWindow):
 
     # ---- своя рамка окна ----
     def _maybe_start_edge_resize(self, event) -> bool:
-        """Ресайз с краёв окна при Qt.FramelessWindowHint: доки занимают всю
-        площадь окна вплотную к границам, поэтому обычный mousePressEvent
-        самого MainWindow до курсора у края никогда бы не дошёл (событие
-        получил бы дочерний виджет дока) — ловим клик через общий
-        eventFilter на QApplication (см. _setup_toolbar), который видит
-        событие раньше/независимо от того, какой виджет визуально там
-        находится. НЕ через nativeEvent/WM_NCHITTEST: переопределение
-        nativeEvent на этом стенде надёжно роняло процесс через несколько
-        секунд после запуска (STATUS_FATAL_USER_CALLBACK_EXCEPTION,
-        0xC000041D) — воспроизвелось даже с пустым телом метода, то есть
-        дело не в логике обработчика, а в самом факте перехвата нативных
-        сообщений окна из Python на этой связке PyQt6/Windows."""
-        if self.isMaximized():
+        """Ресайв с краёв окна при Qt.FramelessWindowHint — ЗАПАСНОЙ путь:
+        работает только там, где не включилась нативная рамка Windows
+        (`win_native_frame.enable_native_frame`: offscreen, не-Windows,
+        сбой вызова) — на реальном окне края обрабатывает сама система
+        через WM_NCHITTEST. Докам необязателен: они занимают всю площадь
+        окна вплотную к границам, поэтому обычный mousePressEvent самого
+        MainWindow до курсора у края никогда бы не дошёл (событие получил
+        бы дочерний виджет дока) — ловим клик через общий eventFilter на
+        QApplication (см. __init__), который видит событие раньше/независимо
+        от того, какой виджет визуально там находится. НЕ через nativeEvent
+        у виджета: переопределение nativeEvent на этом стенде надёжно роняло
+        процесс через несколько секунд после запуска
+        (STATUS_FATAL_USER_CALLBACK_EXCEPTION, 0xC000041D) —
+        воспроизвелось даже с пустым телом метода, то есть дело не в логике
+        обработчика, а в самом факте перехвата нативных сообщений ОКНА из
+        Python (нативный фильтр уровня приложения в win_native_frame.py
+        этому не подвержен: он не виртуальный метод виджета)."""
+        if self._native_frame_applied or self.isMaximized():
             return False
         pos = event.globalPosition().toPoint()
         local_x = pos.x() - self.x()
@@ -1022,6 +1055,9 @@ class MainWindow(QMainWindow):
         app = QApplication.instance()
         if app is not None:
             app.removeEventFilter(self)
+        # Нативная рамка держит HWND окна в фильтре приложения — снимаем,
+        # чтобы сообщения полуразрушенного окна больше не перехватывались.
+        disable_native_frame(self)
         # Фоновый поток рендера карты живёт в общем синглтоне (переживает
         # пересоздание Simulator-ов, см. `get_map_renderer`) — его никто не
         # останавливает вместе с окном. Без явной остановки он уничтожается
@@ -1095,6 +1131,7 @@ class MainWindow(QMainWindow):
         # только что открытого проекта всегда начинаем с "Все файлы проекта".
         self.run_options_button.set_value("all")
         recent_projects.add_recent_project(project.path)
+        self._reset_disk_state()  # для автообновления внешних изменений
         self.current_file_name = "main.lua"
         self._open_tabs = ["main.lua"]
         self._library_tabs = set()
@@ -1142,6 +1179,10 @@ class MainWindow(QMainWindow):
             self._update_window_title()
             self._refresh_routing_ui()
             self._apply_input_sources_to_project()
+        # Снимок диска для автообновления внешних изменений (см.
+        # _scan_external_changes) — от этого момента, чтобы правки,
+        # сделанные ДО открытия, не считались «внешними».
+        self._reset_disk_state()
         return True
 
     def _refresh_recent_menu(self) -> None:
@@ -1318,6 +1359,102 @@ class MainWindow(QMainWindow):
         self._refresh_routing_ui()
         self._refresh_channel_values_ui()
         self._apply_input_sources_to_project()
+
+    # ---- автообновление изменённых извне файлов ----
+    def _read_disk_state(self) -> dict[str, tuple[int, int]]:
+        """Снимок папки проекта: относительный путь -> (mtime_ns, размер)."""
+        project = self.project
+        if project is None or project.path is None or not project.path.is_dir():
+            return {}
+        state: dict[str, tuple[int, int]] = {}
+        for lua_path in project.path.rglob("*.lua"):
+            try:
+                stat = lua_path.stat()
+                state[lua_path.relative_to(project.path).as_posix()] = (stat.st_mtime_ns, stat.st_size)
+            except OSError:
+                continue
+        return state
+
+    def _reset_disk_state(self) -> None:
+        self._disk_state = self._read_disk_state()
+
+    def _scan_external_changes(self) -> None:
+        """Раз в секунду сверяет папку проекта с памятью — файлы, изменённые/
+        добавленные/удалённые сторонним редактором, подхватываются без
+        перезапуска IDE. Файл с несохранёнными правками (в `project.dirty`)
+        не перезагружается — только предупреждение в консоль, чтобы не
+        затирать работу пользователя. Собственные сохранения (Ctrl+S) и
+        создание файлов из IDE не считаются «внешними»: их содержимое
+        совпадает с памятью и молча обновляет лишь снимок."""
+        project = self.project
+        if project is None or project.path is None or not project.path.is_dir():
+            return
+        disk = self._read_disk_state()
+        previous = self._disk_state
+        self._disk_state = disk
+
+        changed = [name for name, stamp in disk.items() if previous.get(name) != stamp]
+        removed = [name for name in previous if name not in disk]
+        if not changed and not removed:
+            return
+
+        # Правки в текущем файле живут в буфере редактора — синхронизируем
+        # его в память, чтобы сравнение «диск против памяти» было честным.
+        self._sync_input_sources_to_project()
+        self._flush_current_buffer()
+
+        tree_changed = False
+        for name in changed:
+            try:
+                content = (project.path / name).read_text(encoding="utf-8")
+            except OSError:
+                continue
+            if name in project.files:
+                if content == project.files[name]:
+                    continue  # собственное сохранение из IDE или touch без правок
+                if name in project.dirty:
+                    self._log_console(t("project.external_conflict", name=name))
+                    continue
+                project.files[name] = content
+                if name == self.current_file_name:
+                    self._reload_current_editor_text(content)
+                self._log_console(t("project.external_reloaded", name=name))
+            else:
+                project.files[name] = content
+                tree_changed = True
+                self._log_console(t("project.external_added", name=name))
+
+        for name in removed:
+            if name not in project.files:
+                continue
+            if name in project.dirty:
+                # Несохранённые правки — оставляем файл в памяти и во вкладке:
+                # Ctrl+S вернёт его на диск.
+                self._log_console(t("project.external_removed_unsaved", name=name))
+                continue
+            project.remove_file(name)  # память + вычистка ссылок трансляции/приёма
+            tree_changed = True
+            if name in self._open_tabs:
+                self._close_editor_tab(name, prompt=False)
+            self._log_console(t("project.external_removed", name=name))
+
+        if tree_changed:
+            self.project_tree_dock.refresh(project)
+            self._refresh_routing_ui()
+
+    def _reload_current_editor_text(self, content: str) -> None:
+        """Заменяет текст редактора с сохранением позиции курсора/выделения
+        (внешний файл перезагружен, пользователь продолжит там же, где был)."""
+        editor = self.editor_dock.editor
+        cursor = editor.textCursor()
+        position, anchor = cursor.position(), cursor.anchor()
+        self._set_editor_text(content)
+        limit = editor.document().characterCount() - 1
+        new_cursor = editor.textCursor()
+        new_cursor.setPosition(min(position, max(limit, 0)))
+        if anchor != position:
+            new_cursor.setPosition(min(anchor, max(limit, 0)), QTextCursor.MoveMode.KeepAnchor)
+        editor.setTextCursor(new_cursor)
 
     # ---- файлы библиотек в редакторе ----
     def _open_tab(self, filename: str) -> None:
@@ -1499,12 +1636,15 @@ class MainWindow(QMainWindow):
         self._update_window_title()
         self._refresh_routing_ui()
 
-    def _add_file_to_project(self) -> None:
+    def _add_file_to_project(self, folder: str = "") -> None:
         if self.project is None:
             QMessageBox.information(self, t("msg.add_file.title"), t("msg.add_file.no_project"))
             return
 
-        name, ok = QInputDialog.getText(self, t("msg.add_file.title"), t("msg.add_file.prompt"))
+        # Из контекстного меню дерева может прийти путь папки, в которую
+        # добавляем (см. ProjectTreeDock._on_context_menu).
+        prefix = f"{folder.strip('/')}/" if folder else ""
+        name, ok = QInputDialog.getText(self, t("msg.add_file.title"), t("msg.add_file.prompt"), text=prefix)
         if not ok or not name.strip():
             return
 

@@ -333,3 +333,75 @@ class TestSaveAndOpen:
     def test_default_template_declares_all_entry_points(self):
         for callback in ("onTick", "onDraw", "httpReply"):
             assert f"function {callback}(" in DEFAULT_LUA_TEMPLATE
+
+
+class TestNestedFolders:
+    """Проект — папка с подпапками: имена файлов — относительные пути с "/"."""
+
+    def test_open_reads_nested_files(self, tmp_path):
+        folder = make_project_dir(tmp_path / "p", files={"main.lua": "-- root\n"})
+        (folder / "sub" / "deep").mkdir(parents=True)
+        (folder / "sub" / "helper.lua").write_text("-- helper\n", encoding="utf-8")
+        (folder / "sub" / "deep" / "inner.lua").write_text("-- inner\n", encoding="utf-8")
+        project = Project.open(folder)
+        assert project.list_file_names() == ["main.lua", "sub/deep/inner.lua", "sub/helper.lua"]
+        assert project.read_file("sub/helper.lua") == "-- helper\n"
+        assert project.read_file("sub/deep/inner.lua") == "-- inner\n"
+
+    def test_write_file_creates_missing_folders(self, tmp_path):
+        project = Project.new_unsaved("Demo")
+        project.path = tmp_path / "p"
+        project.save_file("sub/deep/x.lua", "return 1\n")
+        project.write_file("sub/deep/x.lua")
+        assert (tmp_path / "p" / "sub" / "deep" / "x.lua").read_text(encoding="utf-8") == "return 1\n"
+
+    def test_add_and_write_nested_file(self, tmp_path):
+        project = Project.new_unsaved("Demo")
+        project.path = tmp_path / "p"
+        assert project.add_file("lib\\util.lua") == "lib/util.lua"  # бэкслэш — тоже разделитель
+        project.write_file("lib/util.lua")
+        assert (tmp_path / "p" / "lib" / "util.lua").is_file()
+
+    def test_remove_file_prunes_emptied_folders(self, tmp_path):
+        project = Project.new_unsaved("Demo")
+        project.path = tmp_path / "p"
+        project.add_file("sub/inner/x.lua")
+        project.write_file("sub/inner/x.lua")
+        assert (tmp_path / "p" / "sub" / "inner").is_dir()
+        project.remove_file("sub/inner/x.lua")
+        assert not (tmp_path / "p" / "sub").exists()  # пустые подпапки ушли
+
+    def test_rename_moves_between_folders_and_prunes(self, tmp_path):
+        project = Project.new_unsaved("Demo")
+        project.path = tmp_path / "p"
+        project.add_file("old/x.lua", "-- x\n")
+        project.write_file("old/x.lua")
+        assert project.rename_file("old/x.lua", "new/y.lua") == "new/y.lua"
+        assert (tmp_path / "p" / "new" / "y.lua").read_text(encoding="utf-8") == "-- x\n"
+        assert not (tmp_path / "p" / "old").exists()
+
+    def test_rename_keeps_routing_references(self, tmp_path):
+        project = Project.new_unsaved("Demo")
+        project.path = tmp_path / "p"
+        project.add_file("src/a.lua")
+        project.add_file("b.lua")
+        project.get_broadcast("b.lua").targets = ["src/a.lua"]
+        project.rename_file("src/a.lua", "moved/a.lua")
+        assert project.broadcast["b.lua"].targets == ["moved/a.lua"]
+
+    def test_metadata_keys_use_slash_paths(self, tmp_path):
+        folder = make_project_dir(tmp_path / "p", files={"main.lua": "-- main\n"})
+        (folder / "lib").mkdir()
+        (folder / "lib" / "u.lua").write_text("-- u\n", encoding="utf-8")
+        (folder / METADATA_FILENAME).write_text(json.dumps({
+            "name": "N",
+            "broadcast": {"lib/u.lua": {"targets": "all", "numbers": [1]}},
+        }), encoding="utf-8")
+        project = Project.open(folder)
+        assert project.broadcast == {"lib/u.lua": BroadcastConfig("all", [1])}
+
+    def test_open_empty_folder_with_only_subfolders_seeds_main(self, tmp_path):
+        folder = make_project_dir(tmp_path / "p", files={})
+        (folder / "empty_sub").mkdir()
+        project = Project.open(folder)
+        assert project.list_file_names() == ["main.lua"]

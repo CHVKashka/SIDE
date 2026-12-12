@@ -236,7 +236,9 @@ class Project:
             raise ValueError(t("project.no_folder"))
         filename = self._normalize(filename)
         self.path.mkdir(parents=True, exist_ok=True)
-        (self.path / filename).write_text(self.files[filename], encoding="utf-8")
+        target = self.path / filename
+        target.parent.mkdir(parents=True, exist_ok=True)  # вложенные папки: "sub/dir/x.lua"
+        target.write_text(self.files[filename], encoding="utf-8")
         self.dirty.discard(filename)
 
     def write_all_files(self) -> None:
@@ -257,7 +259,9 @@ class Project:
         del self.files[filename]
         self.dirty.discard(filename)
         if self.path is not None:
-            (self.path / filename).unlink(missing_ok=True)
+            target = self.path / filename
+            target.unlink(missing_ok=True)
+            self._prune_empty_dirs(target.parent)
         self.inputs.pop(filename, None)
         self.output_names.pop(filename, None)
         self.touchscreen.pop(filename, None)
@@ -283,7 +287,10 @@ class Project:
         if self.path is not None:
             old_path = self.path / old_name
             if old_path.exists():
-                old_path.rename(self.path / new_name)
+                new_path = self.path / new_name
+                new_path.parent.mkdir(parents=True, exist_ok=True)
+                old_path.rename(new_path)
+                self._prune_empty_dirs(old_path.parent)
         if old_name in self.inputs:
             self.inputs[new_name] = self.inputs.pop(old_name)
         if old_name in self.output_names:
@@ -353,10 +360,29 @@ class Project:
 
     @staticmethod
     def _normalize(filename: str) -> str:
-        filename = filename.strip()
+        filename = filename.strip().replace("\\", "/")
         if not filename.lower().endswith(".lua"):
             filename += ".lua"
         return filename
+
+    def _prune_empty_dirs(self, folder: Path) -> None:
+        """Удаляет опустевшие подпапки после удаления/переименования файла,
+        чтобы дерево проекта не обрастало пустыми узлами. Идёт от `folder`
+        вверх до корня проекта, но не дальше него (за пределами `path`
+        `relative_to` бросит ValueError — это страховка от имён с `..`)."""
+        if self.path is None:
+            return
+        try:
+            current = folder.resolve().relative_to(self.path.resolve())
+        except ValueError:
+            return
+        current = self.path / current
+        while current != self.path and current.is_dir() and not any(current.iterdir()):
+            try:
+                current.rmdir()
+            except OSError:
+                break
+            current = current.parent
 
     @classmethod
     def create(cls, path: Path, name: str) -> "Project":
@@ -373,11 +399,12 @@ class Project:
 
     @classmethod
     def open(cls, path: Path) -> "Project":
-        """Открывает папку проекта: `.lua`-файлы читаются прямо из неё (можно
-        открыть даже папку, никогда не тронутую этим приложением — просто
-        набор lua-файлов), метаданные — из `project.json`, если он есть.
-        В пустой папке создаётся новый `main.lua` (проект никогда не бывает
-        без файлов)."""
+        """Открывает папку проекта: `.lua`-файлы читаются прямо из неё, включая
+        вложенные подпапки (имена файлов в проекте — относительные пути с `/`,
+        например "sub/helper.lua"; можно открыть даже папку, никогда не
+        тронутую этим приложением — просто набор lua-файлов), метаданные — из
+        `project.json`, если он есть. В пустой папке создаётся новый `main.lua`
+        (проект никогда не бывает без файлов)."""
         path = Path(path)
         if not path.is_dir():
             raise ValueError(t("project.not_folder", path=path))
@@ -406,7 +433,10 @@ class Project:
             custom_palette = []
             monitor_size = None
 
-        files = {lua_path.name: lua_path.read_text(encoding="utf-8") for lua_path in sorted(path.glob("*.lua"))}
+        files = {
+            lua_path.relative_to(path).as_posix(): lua_path.read_text(encoding="utf-8")
+            for lua_path in sorted(path.rglob("*.lua"))
+        }
         if not files:
             files = {"main.lua": DEFAULT_LUA_TEMPLATE}
         return cls(

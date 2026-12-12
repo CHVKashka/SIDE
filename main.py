@@ -1,5 +1,7 @@
 import gc
 import sys
+import traceback
+from datetime import datetime
 from pathlib import Path
 
 from PyQt6.QtGui import QIcon
@@ -12,6 +14,26 @@ from src.ui.theme.theme import render_qss
 from src.ui.theme.theme_manager import load_active_theme
 
 APP_ICON = Path(__file__).resolve().parent / "Stormworks_IDE.ico"
+
+
+def _install_excepthook() -> None:
+    """Необработанное исключение (в т.ч. из Qt-слота/таймера) PyQt после
+    sys.excepthook всё равно аварийно завершает процесс — но хотя бы
+    причина остаётся в crash.log рядом с settings.ini, а не исчезает вместе
+    с окном (у собранного exe нет консоли, иначе никак)."""
+    def hook(exc_type, exc_value, exc_tb):
+        try:
+            from src.ui.settings import SETTINGS_PATH
+
+            SETTINGS_PATH.parent.mkdir(parents=True, exist_ok=True)
+            with (SETTINGS_PATH.parent / "crash.log").open("a", encoding="utf-8") as log:
+                log.write(f"\n[{datetime.now():%Y-%m-%d %H:%M:%S}] Python {sys.version.split()[0]}\n")
+                traceback.print_exception(exc_type, exc_value, exc_tb, file=log)
+        except Exception:
+            pass  # сам логгер не должен ронять процесс
+        sys.__excepthook__(exc_type, exc_value, exc_tb)
+
+    sys.excepthook = hook
 
 
 def _set_windows_taskbar_icon() -> None:
@@ -29,6 +51,7 @@ def _set_windows_taskbar_icon() -> None:
 
 def main() -> int:
     _set_windows_taskbar_icon()
+    _install_excepthook()
     app = QApplication(sys.argv)
     app.setWindowIcon(QIcon(str(APP_ICON)))
     load_bundled_fonts()

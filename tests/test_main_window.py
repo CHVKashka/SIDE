@@ -111,3 +111,163 @@ class TestSimulation:
         window._simulation_tick()
         window.run_button.setChecked(False)
         window.close()  # не падает и не зависает — регрессия exit-крэшей
+
+
+class TestExternalReload:
+    """Автообновление файлов, изменённых внешним редактором."""
+
+    @pytest.fixture
+    def project_dir(self, tmp_path):
+        path = tmp_path / "proj"
+        (path / "sub").mkdir(parents=True)
+        (path / "aaa.lua").write_text("-- aaa original\n", encoding="utf-8")
+        (path / "sub" / "zzz.lua").write_text("-- zzz\n", encoding="utf-8")
+        return path
+
+    def test_opened_project_sets_disk_snapshot(self, main_window, project_dir):
+        main_window._open_project_path(project_dir)
+        assert set(main_window._disk_state) == {"aaa.lua", "sub/zzz.lua"}
+
+    def test_external_edit_of_current_file_reloads_editor(self, main_window, project_dir):
+        assert main_window._open_project_path(project_dir)
+        assert main_window.current_file_name == "aaa.lua"
+        (project_dir / "aaa.lua").write_text("-- aaa changed externally\n", encoding="utf-8")
+
+        editor = main_window.editor_dock.editor
+        cursor = editor.textCursor()
+        cursor.setPosition(5)
+        editor.setTextCursor(cursor)
+
+        main_window._scan_external_changes()
+
+        assert editor.toPlainText() == "-- aaa changed externally\n"
+        assert editor.textCursor().position() == 5  # курсор остался на месте
+        assert "изменён" in console_text(main_window)
+
+    def test_external_edit_of_dirty_file_is_not_lost(self, main_window, project_dir):
+        assert main_window._open_project_path(project_dir)
+        main_window.editor_dock.editor.setPlainText("-- user is typing\n")
+        (project_dir / "aaa.lua").write_text("-- external version\n", encoding="utf-8")
+
+        main_window._scan_external_changes()
+
+        assert main_window.editor_dock.editor.toPlainText() == "-- user is typing\n"
+        assert "несохранённые" in console_text(main_window)
+
+    def test_external_edit_of_background_tab_updates_memory(self, main_window, project_dir):
+        assert main_window._open_project_path(project_dir)
+        main_window._open_file("sub/zzz.lua")  # zzz теперь текущая, aaa — фоновая
+        (project_dir / "aaa.lua").write_text("-- aaa changed\n", encoding="utf-8")
+        main_window._scan_external_changes()
+        assert main_window.project.files["aaa.lua"] == "-- aaa changed\n"
+        main_window._open_file("aaa.lua")  # вкладка перечиталась из памяти
+        assert main_window.editor_dock.editor.toPlainText() == "-- aaa changed\n"
+
+    def test_external_new_file_joins_the_project(self, main_window, project_dir):
+        assert main_window._open_project_path(project_dir)
+        (project_dir / "new_from_disk.lua").write_text("-- new\n", encoding="utf-8")
+        main_window._scan_external_changes()
+        assert "new_from_disk.lua" in main_window.project.list_file_names()
+        assert main_window.project.files["new_from_disk.lua"] == "-- new\n"
+
+    def test_external_delete_removes_file_and_tab(self, main_window, project_dir):
+        assert main_window._open_project_path(project_dir)
+        main_window._open_file("sub/zzz.lua")
+        assert "sub/zzz.lua" in main_window._open_tabs
+        (project_dir / "sub" / "zzz.lua").unlink()
+        main_window._scan_external_changes()
+        assert "sub/zzz.lua" not in main_window.project.files
+        assert "sub/zzz.lua" not in main_window._open_tabs
+
+    def test_external_delete_of_dirty_file_keeps_tab(self, main_window, project_dir):
+        assert main_window._open_project_path(project_dir)
+        main_window._open_file("sub/zzz.lua")
+        main_window.editor_dock.editor.setPlainText("-- unsaved\n")
+        (project_dir / "sub" / "zzz.lua").unlink()
+        main_window._scan_external_changes()
+        assert "sub/zzz.lua" in main_window.project.files
+        assert "sub/zzz.lua" in main_window._open_tabs
+        assert "вкладка оставлена" in console_text(main_window)
+
+    def test_own_save_is_not_reported_as_external(self, main_window, project_dir):
+        assert main_window._open_project_path(project_dir)
+        main_window.editor_dock.editor.setPlainText("-- saved from IDE\n")
+        main_window._save_current_file()
+        before = console_text(main_window)
+        main_window._scan_external_changes()
+        main_window._scan_external_changes()
+        assert "изменён" not in console_text(main_window).replace(before, "")
+
+
+class TestAddFileToFolder:
+    def test_folder_prefix_reaches_the_dialog(self, main_window, tmp_path, dialog_stubs, monkeypatch):
+        from PyQt6.QtWidgets import QInputDialog
+
+        path = make_project_dir(tmp_path / "proj")
+        main_window._open_project_path(path)
+        captured = []
+        # Как реальный пользователь: диалог префиллится «sub/deep/», к нему
+        # дописано имя файла.
+        monkeypatch.setattr(
+            QInputDialog, "getText",
+            lambda *args, text="", **kwargs: (captured.append(text) or ("sub/deep/extra.lua", True)),
+        )
+        main_window._add_file_to_project("sub/deep")
+        assert captured == ["sub/deep/"]
+        assert main_window.current_file_name == "sub/deep/extra.lua"
+        assert (path / "sub" / "deep" / "extra.lua").is_file()
+
+    def test_no_folder_means_root_prefix(self, main_window, tmp_path, dialog_stubs, monkeypatch):
+        from PyQt6.QtWidgets import QInputDialog
+
+        path = make_project_dir(tmp_path / "proj")
+        main_window._open_project_path(path)
+        captured = []
+        monkeypatch.setattr(
+            QInputDialog, "getText",
+            lambda *args, text="", **kwargs: (captured.append(text) or ("root.lua", True)),
+        )
+        main_window._add_file_to_project()
+        assert captured == [""]
+
+
+class TestTreeToggleShortcut:
+    def test_ctrl_b_is_bound_to_the_tree_dock(self, main_window):
+        action = main_window.project_tree_dock.toggleViewAction()
+        assert action.shortcut().toString() == "Ctrl+B"
+
+    def test_ctrl_b_toggles_the_dock(self, main_window, qapp):
+        main_window.show()
+        qapp.processEvents()  # иначе toggleViewAction ещё не синхронизирован с видимостью
+        action = main_window.project_tree_dock.toggleViewAction()
+        assert action.isChecked()
+        action.trigger()
+        qapp.processEvents()
+        assert main_window.project_tree_dock.isHidden()
+        action.trigger()
+        qapp.processEvents()
+        assert not main_window.project_tree_dock.isHidden()
+
+
+class TestDockCloseRegression:
+    """Регрессия: закрытие любого дока (в т.ч. дерева проекта) не роняет
+    приложение; после этого окно закрывается штатно."""
+
+    def test_closing_every_dock_is_survivable(self, main_window, tmp_path, qapp):
+        path = make_project_dir(tmp_path / "proj")
+        main_window._open_project_path(path)
+        for dock in list(main_window._docks):
+            dock.close()
+            qapp.processEvents()
+        assert main_window.project_tree_dock.isHidden()
+
+    def test_close_tree_dock_then_close_window(self, main_window, tmp_path, qapp, dialog_stubs):
+        from PyQt6.QtWidgets import QMessageBox
+
+        path = make_project_dir(tmp_path / "proj")
+        main_window._open_project_path(path)
+        main_window.project_tree_dock.close()
+        qapp.processEvents()
+        dialog_stubs.question_answer = QMessageBox.StandardButton.Discard
+        main_window.close()  # не падает и не зависает
+        qapp.processEvents()
