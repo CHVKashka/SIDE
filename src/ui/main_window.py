@@ -206,8 +206,14 @@ class MainWindow(QMainWindow):
         self.setDockOptions(
             QMainWindow.DockOption.AllowNestedDocks
             | QMainWindow.DockOption.AllowTabbedDocks
-            | QMainWindow.DockOption.AnimatedDocks
             | QMainWindow.DockOption.GroupedDragging
+            # AnimatedDocks сознательно НЕ включён: анимированные перестройки
+            # раскладки доков — самая хрупкая часть QDockAreaLayout (известный
+            # класс access-violation крашей при откреплении/закрытии плавающих
+            # доков, особенно табифицированных, см. QTBUG по QDockWidgetGroupWindow).
+            # Краш «закрытие дерева проекта» (0xC0000005) пользователя попадает
+            # в этот класс; мгновенная (не анимированная) установка доков
+            # вычищает гонку «раскладка мутирует во время анимации».
         )
 
         # Нижняя область растягивается на всю ширину окна, а не
