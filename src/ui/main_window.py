@@ -792,17 +792,47 @@ class MainWindow(QMainWindow):
             self.maximize_button.setIcon(_icon(ICON_RESTORE if maximized else ICON_MAXIMIZE))
             self.maximize_button.setToolTip(t("window.restore") if maximized else t("window.maximize"))
             # Диагностика максимизации (баг «интерфейс не растягивается при
-            # развороте»): фиксируем состояние, которое Qt увидел — рядом с
-            # логом нативных WM_SIZE из win_native_frame в config/diag.log.
+            # развороте»): состояние окна и геометрия ключевых детей — рядом
+            # с логом нативных WM_SIZE из win_native_frame в config/diag.log.
+            # Весь блок диагностики — под try/except: исключение из него
+            # однажды уже оборвало super().changeEvent() (TypeError на
+            # int(WindowState) в PyQt6) и ломало окно дальше по цепочке.
             from src.ui.win_native_frame import diag_log
 
-            diag_log(
-                f"qt changeEvent WindowStateChange maximized={maximized} "
-                f"minimized={self.isMinimized()} fullscreen={self.isFullScreen()} "
-                f"states={int(self.windowHandle().windowStates()) if self.windowHandle() else '?'} "
-                f"size={self.width()}x{self.height()} frame={self.frameGeometry().width()}x{self.frameGeometry().height()}"
-            )
+            try:
+                diag_log(
+                    f"qt changeEvent WindowStateChange maximized={maximized} "
+                    f"minimized={self.isMinimized()} fullscreen={self.isFullScreen()} "
+                    f"size={self.width()}x{self.height()} frame={self.frameGeometry().width()}x{self.frameGeometry().height()} "
+                    f"children: toolbar={self.toolbar.width()}x{self.toolbar.height()} "
+                    f"editor_dock={self.editor_dock.width()}x{self.editor_dock.height()} "
+                    f"tree_dock={self.project_tree_dock.width()}x{self.project_tree_dock.height()}"
+                )
+            except Exception:
+                pass  # диагностика не должна ломать окно
+            super().changeEvent(event)
+            # Защита от застрявшей раскладки при развороте (баг пользователя:
+            # окно развёрнуто, виджет уже 1920×1032, а тулбар/доки остались
+            # в геометрии 1200×800). QMainWindowLayout в этой ситуации изредка
+            # остаётся со старым прямоугольником после нативной максимизации
+            # безрамочного translucent-окна (не воспроизводится пробами ни на
+            # одном пути разворота — потому лечим по факту): принудительная
+            # активация раскладки — no-op в здоровом случае, пересбор в
+            # застрявшем. Маску перевешиваем тоже — она клипует и раскраску,
+            # и клики детей.
+            layout = self.layout()
+            if layout is not None:
+                layout.activate()
+            self._apply_window_mask()
+            return
         super().changeEvent(event)
+
+    def _apply_window_mask(self) -> None:
+        """Скруглённая маска окна под ТЕКУЩИЙ размер (resizeEvent + защита
+        от застрявшей раскладки в changeEvent)."""
+        path = QPainterPath()
+        path.addRoundedRect(QRectF(self.rect()), _WINDOW_BORDER_RADIUS, _WINDOW_BORDER_RADIUS)
+        self.setMask(QRegion(path.toFillPolygon().toPolygon()))
 
     def _on_run_toggled(self, checked: bool) -> None:
         self.run_button.setIcon(_icon(ICON_STOP if checked else ICON_PLAY))
@@ -1037,9 +1067,7 @@ class MainWindow(QMainWindow):
         # прямоугольнику — без этого дочерние виджеты (тулбар/доки, они
         # доходят до самых краёв) рисовали бы прямые углы поверх скруглённой
         # рамки из paintEvent.
-        path = QPainterPath()
-        path.addRoundedRect(QRectF(self.rect()), _WINDOW_BORDER_RADIUS, _WINDOW_BORDER_RADIUS)
-        self.setMask(QRegion(path.toFillPolygon().toPolygon()))
+        self._apply_window_mask()
 
     def paintEvent(self, event) -> None:
         super().paintEvent(event)
