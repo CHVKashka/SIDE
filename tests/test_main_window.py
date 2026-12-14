@@ -198,6 +198,17 @@ class TestExternalReload:
         main_window._scan_external_changes()
         assert "изменён" not in console_text(main_window).replace(before, "")
 
+    def test_external_new_file_in_subfolder_shows_in_tree(self, main_window, project_dir):
+        assert main_window._open_project_path(project_dir)
+        (project_dir / "sub" / "added_outside.lua").write_text("-- outside\n", encoding="utf-8")
+        main_window._scan_external_changes()
+        assert "sub/added_outside.lua" in main_window.project.list_file_names()
+        tree = main_window.project_tree_dock.tree
+        folders = [tree.topLevelItem(i) for i in range(tree.topLevelItemCount())]
+        sub = next(item for item in folders if item.data(0, 0x0100 + 1) == "sub")
+        child_names = {sub.child(i).data(0, 0x0100) for i in range(sub.childCount())}
+        assert child_names == {"sub/zzz.lua", "sub/added_outside.lua"}
+
 
 class TestAddFileToFolder:
     def test_folder_prefix_reaches_the_dialog(self, main_window, tmp_path, dialog_stubs, monkeypatch):

@@ -1,3 +1,4 @@
+import faulthandler
 import gc
 import sys
 import traceback
@@ -16,6 +17,13 @@ from src.ui.theme.theme_manager import load_active_theme
 APP_ICON = Path(__file__).resolve().parent / "Stormworks_IDE.ico"
 
 
+def _crash_log_path() -> Path:
+    from src.ui.settings import SETTINGS_PATH
+
+    SETTINGS_PATH.parent.mkdir(parents=True, exist_ok=True)
+    return SETTINGS_PATH.parent / "crash.log"
+
+
 def _install_excepthook() -> None:
     """Необработанное исключение (в т.ч. из Qt-слота/таймера) PyQt после
     sys.excepthook всё равно аварийно завершает процесс — но хотя бы
@@ -23,10 +31,7 @@ def _install_excepthook() -> None:
     с окном (у собранного exe нет консоли, иначе никак)."""
     def hook(exc_type, exc_value, exc_tb):
         try:
-            from src.ui.settings import SETTINGS_PATH
-
-            SETTINGS_PATH.parent.mkdir(parents=True, exist_ok=True)
-            with (SETTINGS_PATH.parent / "crash.log").open("a", encoding="utf-8") as log:
+            with _crash_log_path().open("a", encoding="utf-8") as log:
                 log.write(f"\n[{datetime.now():%Y-%m-%d %H:%M:%S}] Python {sys.version.split()[0]}\n")
                 traceback.print_exception(exc_type, exc_value, exc_tb, file=log)
         except Exception:
@@ -34,6 +39,17 @@ def _install_excepthook() -> None:
         sys.__excepthook__(exc_type, exc_value, exc_tb)
 
     sys.excepthook = hook
+    # faulthandler ловит то, что excepthook не видит в принципе: access
+    # violation и другие фатальные сигналы нативного кода (0xC0000005,
+    # 0xC0000409) — при таком краше в crash.log попадает стек Python
+    # (файл/строка/функция) всех потоков на момент падения.
+    try:
+        crash_log = _crash_log_path().open("a", encoding="utf-8")
+        faulthandler.enable(crash_log, all_threads=True)
+        # crash_log держится открытым намеренно: файловый дескриптор нужен
+        # faulthandlerу на весь срок жизни процесса.
+    except Exception:
+        pass  # нет доступа к папке настроек — краши остаются только в консоли
 
 
 def _set_windows_taskbar_icon() -> None:
