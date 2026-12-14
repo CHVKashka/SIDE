@@ -791,6 +791,17 @@ class MainWindow(QMainWindow):
             maximized = self.isMaximized()
             self.maximize_button.setIcon(_icon(ICON_RESTORE if maximized else ICON_MAXIMIZE))
             self.maximize_button.setToolTip(t("window.restore") if maximized else t("window.maximize"))
+            # Диагностика максимизации (баг «интерфейс не растягивается при
+            # развороте»): фиксируем состояние, которое Qt увидел — рядом с
+            # логом нативных WM_SIZE из win_native_frame в config/diag.log.
+            from src.ui.win_native_frame import diag_log
+
+            diag_log(
+                f"qt changeEvent WindowStateChange maximized={maximized} "
+                f"minimized={self.isMinimized()} fullscreen={self.isFullScreen()} "
+                f"states={int(self.windowHandle().windowStates()) if self.windowHandle() else '?'} "
+                f"size={self.width()}x{self.height()} frame={self.frameGeometry().width()}x{self.frameGeometry().height()}"
+            )
         super().changeEvent(event)
 
     def _on_run_toggled(self, checked: bool) -> None:
@@ -1018,6 +1029,10 @@ class MainWindow(QMainWindow):
 
     def resizeEvent(self, event) -> None:
         super().resizeEvent(event)
+        # Диагностика максимизации: размер, который Qt применил к виджетам.
+        from src.ui.win_native_frame import diag_log
+
+        diag_log(f"qt resizeEvent size={self.width()}x{self.height()}")
         # Обрезает форму самого окна (не только рисунок) по скруглённому
         # прямоугольнику — без этого дочерние виджеты (тулбар/доки, они
         # доходят до самых краёв) рисовали бы прямые углы поверх скруглённой

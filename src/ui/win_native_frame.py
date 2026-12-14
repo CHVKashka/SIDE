@@ -28,6 +28,8 @@
 import ctypes
 import sys
 from ctypes import wintypes
+from datetime import datetime
+from pathlib import Path
 
 from PyQt6.QtCore import QAbstractNativeEventFilter
 from PyQt6.QtWidgets import QApplication
@@ -47,6 +49,12 @@ SWP_FRAMECHANGED = 0x0020
 
 WM_NCCALCSIZE = 0x0083
 WM_NCHITTEST = 0x0084
+WM_SIZE = 0x0005
+
+SIZE_RESTORED = 0
+SIZE_MINIMIZED = 1
+SIZE_MAXIMIZED = 2
+SIZE_NAMES = {0: "restored", 1: "minimized", 2: "maximized", 3: "fullscreen_show", 4: "fullscreen"}
 
 HTCLIENT = 1
 HTLEFT = 10
@@ -92,6 +100,31 @@ def _border_thickness(hwnd: int) -> int:
     return user32.GetSystemMetrics(SM_CXSIZEFRAME) + user32.GetSystemMetrics(SM_CXPADDEDBORDER)
 
 
+def _diag_log_window_rects() -> Path | None:
+    """config/diag.log — диагностика геометрии окна (см. MainWindow._diag_log).
+    Возвращает None, если папку настроек создать не удалось."""
+    try:
+        from src.ui.settings import SETTINGS_PATH
+
+        SETTINGS_PATH.parent.mkdir(parents=True, exist_ok=True)
+        return SETTINGS_PATH.parent / "diag.log"
+    except Exception:
+        return None
+
+
+def diag_log(message: str) -> None:
+    """Строка диагностики окна в config/diag.log. Любой сбой логгера не
+    должен влиять на обработку нативных сообщений."""
+    try:
+        path = _diag_log_window_rects()
+        if path is None:
+            return
+        with path.open("a", encoding="utf-8") as log:
+            log.write(f"[{datetime.now():%H:%M:%S.%f}] {message}\n")
+    except Exception:
+        pass
+
+
 class _NativeFrameFilter(QAbstractNativeEventFilter):
     """Обрабатывает нативные сообщения ТОЛЬКО окон, зарегистрированных через
     `enable_native_frame` (чужие HWND — всплывающие доки, меню, диалоги —
@@ -112,8 +145,21 @@ class _NativeFrameFilter(QAbstractNativeEventFilter):
             hwnd = msg.hwnd or 0
             if hwnd not in self._hwnds:
                 return False, 0
+            if msg.message == WM_SIZE:
+                # Диагностика максимизации: приходит ли окну нативный ресайз
+                # и какого он вида (см. комментарий в MainWindow.changeEvent).
+                w = msg.lParam & 0xFFFF
+                h = (msg.lParam >> 16) & 0xFFFF
+                diag_log(f"win_native WM_SIZE kind={SIZE_NAMES.get(msg.wParam, msg.wParam)} "
+                         f"client={w}x{h} hwnd={hwnd:#x}")
+                return False, 0
             if msg.message == WM_NCCALCSIZE and msg.wParam:
-                return self._nccalcsize(hwnd, msg.lParam)
+                result = self._nccalcsize(hwnd, msg.lParam)
+                if user32.IsZoomed(hwnd):
+                    rc = wintypes.RECT.from_address(msg.lParam)
+                    diag_log(f"win_native NCCALCSIZE zoomed client="
+                             f"{rc.right - rc.left}x{rc.bottom - rc.top}")
+                return result
             if msg.message == WM_NCHITTEST:
                 return self._nchittest(hwnd, msg.lParam)
         except Exception:
