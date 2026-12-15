@@ -791,6 +791,7 @@ class MainWindow(QMainWindow):
             maximized = self.isMaximized()
             self.maximize_button.setIcon(_icon(ICON_RESTORE if maximized else ICON_MAXIMIZE))
             self.maximize_button.setToolTip(t("window.restore") if maximized else t("window.maximize"))
+            self._adjust_maximized_margins(maximized)
             # Диагностика максимизации (баг «интерфейс не растягивается при
             # развороте»): состояние окна и геометрия ключевых детей — рядом
             # с логом нативных WM_SIZE из win_native_frame в config/diag.log.
@@ -826,6 +827,18 @@ class MainWindow(QMainWindow):
             self._apply_window_mask()
             return
         super().changeEvent(event)
+
+    def _adjust_maximized_margins(self, maximized: bool) -> None:
+        """Компенсация «нахлёста» развёрнутого окна (см. win_native_frame:
+        клиент = всё окно, а прямоугольник окна при максимизации Windows
+        раздувает на толщину рамки за края монитора). Ушедшие за экран
+        BORDER пикселей с каждой стороны приходятся на фон окна: контент
+        сдвигается внутрь дополнительными отступами и остаётся полностью
+        видимым. В окне без нахлёста (обычный режим) — базовые отступы."""
+        from src.ui.win_native_frame import border_thickness
+
+        inset = _WINDOW_BORDER_WIDTH + (border_thickness(self) if maximized else 0)
+        self.setContentsMargins(inset, inset, inset, inset)
 
     def _apply_window_mask(self) -> None:
         """Скруглённая маска окна под ТЕКУЩИЙ размер (resizeEvent + защита

@@ -86,7 +86,7 @@ class _MSG(ctypes.Structure):
     ]
 
 
-def _border_thickness(hwnd: int) -> int:
+def border_thickness(hwnd: int) -> int:
     """Толщина ресайз-рамки окна в пикселях (с учётом DPI монитора окна)."""
     get_dpi = getattr(user32, "GetDpiForWindow", None)
     metrics_for_dpi = getattr(user32, "GetSystemMetricsForDpi", None)
@@ -146,20 +146,17 @@ class _NativeFrameFilter(QAbstractNativeEventFilter):
             if hwnd not in self._hwnds:
                 return False, 0
             if msg.message == WM_SIZE:
-                # Диагностика максимизации: приходит ли окну нативный ресайз
-                # и какого он вида (см. комментарий в MainWindow.changeEvent).
+                # Диагностика максимизации: вид и размер нативного ресайза.
+                # Нахлёст развёрнутого окна за края монитора (window =
+                # monitor + overhang) компенсируется отступами контента на
+                # стороне MainWindow.changeEvent — см. тамошний комментарий.
                 w = msg.lParam & 0xFFFF
                 h = (msg.lParam >> 16) & 0xFFFF
                 diag_log(f"win_native WM_SIZE kind={SIZE_NAMES.get(msg.wParam, msg.wParam)} "
                          f"client={w}x{h} hwnd={hwnd:#x}")
                 return False, 0
             if msg.message == WM_NCCALCSIZE and msg.wParam:
-                result = self._nccalcsize(hwnd, msg.lParam)
-                if user32.IsZoomed(hwnd):
-                    rc = wintypes.RECT.from_address(msg.lParam)
-                    diag_log(f"win_native NCCALCSIZE zoomed client="
-                             f"{rc.right - rc.left}x{rc.bottom - rc.top}")
-                return result
+                return self._nccalcsize(hwnd, msg.lParam)
             if msg.message == WM_NCHITTEST:
                 return self._nchittest(hwnd, msg.lParam)
         except Exception:
@@ -171,16 +168,17 @@ class _NativeFrameFilter(QAbstractNativeEventFilter):
 
     @staticmethod
     def _nccalcsize(hwnd: int, l_param: int) -> tuple[bool, int]:
-        """Убирает видимую рамку: клиентская область = всё окно. Для
-        развёрнутого окна — вписываемся в рабочую область монитора (иначе
-        максимизированное окно вылезает за края экрана на ширину рамки)."""
-        rc = wintypes.RECT.from_address(l_param)  # rgrc[0] NCCALCSIZE_PARAMS
-        if user32.IsZoomed(hwnd):
-            border = _border_thickness(hwnd)
-            rc.left += border
-            rc.top += border
-            rc.right -= border
-            rc.bottom -= border
+        """Убирает видимую рамку: клиентская область = ВСЁ окно, всегда
+        (и в обычном режиме, и развёрнутом).
+
+        Раньше здесь клиент развёрнутого окна поджимался на толщину рамки
+        (компенсация нахлёста Windows за края монитора) — и именно это ломало
+        разворот: у полупрозрачного окна (WA_TranslucentBackground) DWM-
+        поверхность при таком переключении клиент/окно не пересоздаётся, и
+        новый кадр рисовался в старую поверхность прежнего размера —
+        интерфейс «застревал» в углу развёрнутого экрана (воспроизведено
+        пробой на настоящем main.py; без поджатия всё корректно). Нахлёст
+        теперь исключён в источнике — см. обработку WM_GETMINMAXINFO."""
         return True, 0
 
     @staticmethod
@@ -198,7 +196,7 @@ class _NativeFrameFilter(QAbstractNativeEventFilter):
         rc = wintypes.RECT()
         if not user32.GetClientRect(hwnd, ctypes.byref(rc)):
             return False, 0
-        border = _border_thickness(hwnd)
+        border = border_thickness(hwnd)
         at_left = pt.x < border
         at_right = pt.x >= rc.right - border
         at_top = pt.y < border
