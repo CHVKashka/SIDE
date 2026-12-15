@@ -1,6 +1,14 @@
-from PyQt6.QtCore import QSize, Qt, pyqtSignal
-from PyQt6.QtGui import QColor, QIcon, QPalette
-from PyQt6.QtWidgets import QHeaderView, QMenu, QStyle, QStyledItemDelegate, QTreeWidget, QTreeWidgetItem
+from PyQt6.QtCore import QRect, QSize, Qt, pyqtSignal
+from PyQt6.QtGui import QColor, QIcon, QPainter, QPalette
+from PyQt6.QtWidgets import (
+    QHeaderView,
+    QMenu,
+    QStyle,
+    QStyledItemDelegate,
+    QTreeWidget,
+    QTreeWidgetItem,
+    QWidget,
+)
 
 from src.i18n import t
 from src.ui.app_icons import app_icon, tinted_icon
@@ -10,6 +18,8 @@ from src.ui.widgets.base_dock_widget import BaseDockWidget
 # хранят своё имя в UserRole (как и раньше) — папка в UserRole хранит None,
 # поэтому двойной клик по ней не эмитит fileActivated.
 _FOLDER_ROLE = Qt.ItemDataRole.UserRole + 1
+# Роль флага «файл несохранён» (индикатор рисует делегат колонки имени).
+_DIRTY_ROLE = Qt.ItemDataRole.UserRole + 2
 
 # Иконки дерева: файлы — «описание» (#dd40ff), папки и корень проекта —
 # «папка» (#44a6eb), бейджи каналов — стрелки приглушённого цвета темы.
@@ -18,38 +28,108 @@ FOLDER_ICON = lambda: tinted_icon("folder", "#44a6eb")
 SEND_ICON = lambda: tinted_icon("arrow_upward", "#c8cdd6")
 RECEIVE_ICON = lambda: tinted_icon("arrow_downward", "#c8cdd6")
 
+# Индикатор несохранённых изменений (точка перед иконкой файла).
+DIRTY_DOT_COLOR = "#e5c07b"
+DIRTY_DOT_SIZE = 7
+
 # Отступ уровня вложенности дерева (пиксели, задан пользователем).
 TREE_INDENT = 20
-# Минимальная ширина дерева: отступ + две колонки бейджей (по ~42px с
-# иконкой, зазором и числом) + минимум на эллипсис названия. Достаточно,
-# чтобы при полном сжатии бейджи подходили к названию вплотную.
-TREE_MIN_WIDTH = 150
+# Минимальная ширина дерева — примерно на имя файла (индикаторы каналов
+# при сжатии могут уходить за край, задано пользователем).
+TREE_MIN_WIDTH = 120
 # Зазор между иконкой и числом в бейджах каналов (пиксели, задан пользователем).
 BADGE_ICON_GAP = 8
 BADGE_ICON_SIZE = 16
+# Бейдж каналов: скруглённая подложка тёмно-серого цвета (задан пользователем).
+BADGE_BACKGROUND = "#3a3d46"
+BADGE_RADIUS = 7
+BADGE_PADDING = 7
+
+
+class _Tree(QTreeWidget):
+    """QTreeWidget без рамки фокуса: стиль рисует светлый контур вокруг
+    текущей строки (PE_FrameFocusRect) — в браузере проекта он выглядит
+    как белая обводка выделенной строки, отключается снятием State_HasFocus
+    перед штатной отрисовкой строки (навигация стрелками не страдает)."""
+
+    def drawRow(self, painter, options, index) -> None:
+        options.state &= ~QStyle.StateFlag.State_HasFocus
+        super().drawRow(painter, options, index)
+
+
+class _FileNameDelegate(QStyledItemDelegate):
+    """Рисует колонку имени: [точка несохранённости] [иконка] [название].
+
+    Точка рисуется ПЕРЕД иконкой только у несохранённых файлов, но место
+    под неё резервируется всегда — иконка не смещается при появлении/исчез-
+    новении точки. Текст эллипсируется, если колонка сжата."""
+
+    DOT_GAP = 4
+    ICON_GAP = 5
+    ICON_SIZE = 16
+
+    def sizeHint(self, option, index) -> QSize:
+        base = super().sizeHint(option, index)
+        return QSize(base.width() + DIRTY_DOT_SIZE + self.DOT_GAP, base.height())
+
+    def paint(self, painter: QPainter, option, index) -> None:
+        option.widget.style().drawPrimitive(
+            QStyle.PrimitiveElement.PE_PanelItemViewItem, option, painter, option.widget
+        )
+        icon = QIcon(index.data(Qt.ItemDataRole.DecorationRole))
+        text = index.data(Qt.ItemDataRole.DisplayRole) or ""
+        dirty = bool(index.data(_DIRTY_ROLE))
+        painter.save()
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        rect = option.rect
+        x = rect.left() + 2
+
+        if dirty:
+            painter.setPen(Qt.PenStyle.NoPen)
+            painter.setBrush(QColor(DIRTY_DOT_COLOR))
+            dot_y = rect.center().y() - DIRTY_DOT_SIZE // 2
+            painter.drawRoundedRect(QRect(int(x), int(dot_y), DIRTY_DOT_SIZE, DIRTY_DOT_SIZE), 3, 3)
+        x += DIRTY_DOT_SIZE + self.DOT_GAP
+
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, False)
+        pixmap = icon.pixmap(self.ICON_SIZE, self.ICON_SIZE)
+        painter.drawPixmap(int(x), rect.center().y() - self.ICON_SIZE // 2, pixmap)
+        x += self.ICON_SIZE + self.ICON_GAP
+
+        selected = bool(option.state & QStyle.StateFlag.State_Selected)
+        painter.setPen(option.palette.color(
+            QPalette.ColorRole.HighlightedText if selected else QPalette.ColorRole.Text
+        ))
+        painter.setFont(option.font)
+        from PyQt6.QtGui import QFontMetrics
+
+        metrics = QFontMetrics(option.font)
+        available = max(0, rect.right() - int(x))
+        painter.drawText(QRect(int(x), rect.top(), available, rect.height()),
+                         Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter,
+                         metrics.elidedText(text, Qt.TextElideMode.ElideRight, available))
+        painter.restore()
 
 
 class _BadgeDelegate(QStyledItemDelegate):
-    """Рисует бейдж канала «иконка + число» с ФИКСИРОВАННЫМ зазором
-    (`BADGE_ICON_GAP`), выравнивая композицию по правому краю колонки.
-
-    Штатная отрисовка «иконка+текст» в ячейке не даёт управлять зазором
-    (24dp у Material-иконки добавляют внутренние поля), поэтому иконка и
-    число рисуются вручную. Сначала отрисовывается фон/выделение ячейки
-    средствами стиля, затем поверх — композиция бейджа. Пустое значение
-    (колонка без настройки) не рисуется вовсе."""
+    """Рисует бейдж канала: скруглённая подложка тёмно-серого цвета, внутри
+    — иконка и число с ФИКСИРОВАННЫМ зазором (`BADGE_ICON_GAP`); композиция
+    выравнивается по правому краю колонки. Штатная отрисовка «иконка+текст»
+    в ячейке не даёт управлять ни зазором, ни подложкой, поэтому всё рисуется
+    вручную поверх фоновой отрисовки стиля. Пустое значение (колонка без
+    настройки) не рисуется вовсе."""
 
     def __init__(self, icon: QIcon, parent=None):
         super().__init__(parent)
         self._icon = icon
 
     def sizeHint(self, option, index) -> QSize:
-        """Ширина колонки по контенту: штатный хинт текста + зазор + иконка
+        """Ширина колонки по контенту: штатный хинт текста + подложка бейджа
         (иконку рисует сам делегат, в штатный sizeHint она не входит)."""
         base = super().sizeHint(option, index)
         if not index.data(Qt.ItemDataRole.DisplayRole):
             return base
-        return QSize(base.width() + BADGE_ICON_GAP + BADGE_ICON_SIZE, base.height())
+        return QSize(base.width() + 2 * BADGE_PADDING, base.height())
 
     def paint(self, painter, option, index) -> None:
         text = index.data(Qt.ItemDataRole.DisplayRole)
@@ -61,22 +141,35 @@ class _BadgeDelegate(QStyledItemDelegate):
             return
         painter.save()
         painter.setFont(option.font)
-        selected = bool(option.state & QStyle.StateFlag.State_Selected)
-        painter.setPen(option.palette.color(
-            QPalette.ColorRole.HighlightedText if selected else QPalette.ColorRole.Text
-        ))
         from PyQt6.QtGui import QFontMetrics
 
         metrics = QFontMetrics(option.font)
         text_width = metrics.horizontalAdvance(text)
-        icon_x = option.rect.right() - text_width - BADGE_ICON_GAP - BADGE_ICON_SIZE + 1
-        text_x = option.rect.right() - text_width + 1
-        baseline = option.rect.center().y() + (metrics.ascent() - metrics.descent()) // 2
+        badge_height = BADGE_ICON_SIZE + 4
+        badge_width = BADGE_ICON_SIZE + BADGE_ICON_GAP + text_width + 2 * BADGE_PADDING
+        badge_rect = QRect(
+            option.rect.right() - badge_width + 1,
+            option.rect.center().y() - badge_height // 2,
+            badge_width,
+            badge_height,
+        )
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
+        painter.setPen(Qt.PenStyle.NoPen)
+        painter.setBrush(QColor(BADGE_BACKGROUND))
+        painter.drawRoundedRect(badge_rect, BADGE_RADIUS, BADGE_RADIUS)
+
+        selected = bool(option.state & QStyle.StateFlag.State_Selected)
+        painter.setPen(option.palette.color(
+            QPalette.ColorRole.HighlightedText if selected else QPalette.ColorRole.Text
+        ))
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing, False)
+        icon_x = badge_rect.left() + BADGE_PADDING
+        baseline = badge_rect.center().y() + (metrics.ascent() - metrics.descent()) // 2
         painter.drawPixmap(
-            icon_x, option.rect.center().y() - BADGE_ICON_SIZE // 2,
+            icon_x, badge_rect.center().y() - BADGE_ICON_SIZE // 2,
             self._icon.pixmap(BADGE_ICON_SIZE, BADGE_ICON_SIZE),
         )
-        painter.drawText(text_x, baseline, text)
+        painter.drawText(icon_x + BADGE_ICON_SIZE + BADGE_ICON_GAP, baseline, text)
         # restore, а не end(): painter принадлежит Qt и должен остаться активным
         painter.restore()
 
@@ -140,7 +233,7 @@ class ProjectTreeDock(BaseDockWidget):
         self._expanded_folders: set[str] = set()
         self._folder_keys: set[str] = set()
 
-        self.tree = QTreeWidget(self.content)
+        self.tree = _Tree(self.content)
         self.tree.setObjectName("ProjectTreeDock_tree")
         self.tree.setColumnCount(3)
         self.tree.setHeaderHidden(True)
@@ -153,14 +246,13 @@ class ProjectTreeDock(BaseDockWidget):
         self.tree.header().setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
         self.tree.header().setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
         self.tree.header().setStretchLastSection(False)
-        # Минимальная ширина дерева — по самому сжатому разумному виду:
-        # отступ уровня + две колонки бейджей + минимум на эллипсис названия.
-        # Название при полном сжатии эллипсируется и бейджи подходят к нему
-        # вплотную (задано пользователем); перекрытия нет — колонки не
-        # накладываются друг на друга никогда.
+        # Минимальная ширина дерева — примерно на имя файла (индикаторы
+        # каналов при сжатии могут уходить за край, задано пользователем).
         self.tree.setMinimumWidth(TREE_MIN_WIDTH)
-        # Бейджи каналов рисует делегат: иконка и число с фиксированным
-        # зазором 8px, композиция выровнена по правому краю колонки.
+        # Колонка имени: точка несохранённости ПЕРЕД иконкой + название.
+        self.tree.setItemDelegateForColumn(0, _FileNameDelegate(self.tree))
+        # Бейджи каналов рисует делегат: скруглённая подложка, иконка и число
+        # с фиксированным зазором 8px, композиция у правого края колонки.
         self.tree.setItemDelegateForColumn(1, _BadgeDelegate(RECEIVE_ICON(), self.tree))
         self.tree.setItemDelegateForColumn(2, _BadgeDelegate(SEND_ICON(), self.tree))
         self.tree.itemDoubleClicked.connect(self._on_item_double_clicked)
@@ -242,11 +334,13 @@ class ProjectTreeDock(BaseDockWidget):
 
         def build(parent_item, folder_key: str) -> None:
             for filename in files_by_folder.get(folder_key, []):
-                label = f"{filename.rsplit('/', 1)[-1]} •" if filename in project.dirty \
-                    else filename.rsplit("/", 1)[-1]
-                item = QTreeWidgetItem([label])
+                item = QTreeWidgetItem([filename.rsplit("/", 1)[-1]])
                 item.setIcon(0, FILE_ICON())
                 item.setData(0, Qt.ItemDataRole.UserRole, filename)
+                # Индикатор несохранённости рисует делегат колонки имени
+                # (точка перед иконкой) — текст остаётся чистым.
+                if filename in project.dirty:
+                    item.setData(0, _DIRTY_ROLE, True)
                 parent_item.addChild(item)
                 self._fill_channel_badges(item, project, filename)
             for key in subfolders_by_folder.get(folder_key, []):

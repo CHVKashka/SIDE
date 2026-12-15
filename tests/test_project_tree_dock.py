@@ -82,10 +82,16 @@ class TestTreeStructure:
         assert main_item.icon(0).pixmap(24, 24).toImage() != sub.icon(0).pixmap(24, 24).toImage()
 
     def test_dirty_files_are_marked(self, dock, project):
+        # Индикатор несохранённости — точка ПЕРЕД иконкой, рисует делегат
+        # колонки имени (флаг в _DIRTY_ROLE, текст остаётся чистым).
         project.dirty.add("sub/helper.lua")
         dock.show_project(project)
         helper = _find(dock, "sub/helper.lua")
-        assert helper.text(0) == "helper.lua •"
+        assert helper.text(0) == "helper.lua"
+        assert helper.data(0, 0x0100 + 2) is True
+        assert not helper.icon(0).isNull()
+        clean = _find(dock, "main.lua")
+        assert clean.data(0, 0x0100 + 2) is None
 
 
 def _walk(item):
@@ -140,14 +146,18 @@ class TestExpansion:
         assert dock.tree.topLevelItem(0).isExpanded()
 
     def test_indentation_and_minimums(self, dock):
-        from src.modules.project_tree_dock import TREE_INDENT, TREE_MIN_WIDTH
+        from src.modules.project_tree_dock import BADGE_BACKGROUND, BADGE_ICON_GAP, BADGE_ICON_SIZE, BADGE_RADIUS, TREE_INDENT, TREE_MIN_WIDTH
 
         assert dock.tree.indentation() == TREE_INDENT == 20
-        # минимальная ширина мала: при полном сжатии бейджи подходят к
-        # названию вплотную (задано пользователем)
-        assert dock.tree.minimumWidth() == TREE_MIN_WIDTH == 150
+        # минимальная ширина — примерно на имя файла (бейджи могут скрыться)
+        assert dock.tree.minimumWidth() == TREE_MIN_WIDTH == 120
         # последняя секция не растягивается — бейджи упакованы у правого края
         assert dock.tree.header().stretchLastSection() is False
+        # константы, заданные пользователем
+        assert BADGE_ICON_GAP == 8 and BADGE_ICON_SIZE == 16
+        assert BADGE_BACKGROUND == "#3a3d46" and BADGE_RADIUS == 7
+        # делегат имени стоит на колонке 0
+        assert dock.tree.itemDelegateForColumn(0) is not dock.tree.itemDelegate()
 
 
 class TestChannelBadges:
