@@ -1,0 +1,56 @@
+name: Release
+
+# Публикация релиза по тегу vX.Y.Z: собирает exe и установщик и прикрепляет
+# StormworksIDE_Setup.exe к GitHub Release. Приложение проверяет именно
+# /releases/latest и ищет ассет с именем StormworksIDE_Setup.exe.
+on:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.14"
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements-dev.txt
+
+      - name: Check version matches tag
+        shell: pwsh
+        run: |
+          $source = Get-Content src/version.py -Raw
+          if ($source -match 'APP_VERSION = "([^"]+)"') {
+            $version = $Matches[1]
+          } else {
+            throw 'APP_VERSION not found'
+          }
+          $tag = "${{ github.ref_name }}".TrimStart('v')
+          if ($version -ne $tag) { throw "APP_VERSION ($version) does not match tag ($tag)" }
+
+      - name: Build executable
+        run: python -m PyInstaller StormworksIDE.spec --noconfirm
+
+      - name: Install Inno Setup
+        run: choco install innosetup --no-progress -y
+
+      - name: Build installer
+        shell: pwsh
+        run: |
+          & "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe" installer\StormworksIDE.iss
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/StormworksIDE_Setup.exe
+          generate_release_notes: true

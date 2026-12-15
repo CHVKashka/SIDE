@@ -1,8 +1,8 @@
 """Экран монитора: зум, координаты касаний, растеризация команд screen.draw*."""
 
 import pytest
-from PyQt6.QtCore import QEvent, QPointF, Qt, QObject, pyqtSignal
-from PyQt6.QtGui import QColor, QImage, QMouseEvent
+from PyQt6.QtCore import QEvent, QPoint, QPointF, Qt, QObject, pyqtSignal
+from PyQt6.QtGui import QColor, QImage, QMouseEvent, QWheelEvent
 
 from src.ui.widgets.screen_widget import ScreenWidget
 
@@ -41,6 +41,37 @@ class TestZoom:
             screen.zoom_in()
             percents.append(screen.zoom_percent())
         assert percents == [125, 150, 175]
+
+    def _wheel(self, screen, delta, modifiers=Qt.KeyboardModifier.NoModifier):
+        event = QWheelEvent(
+            QPointF(100, 100), QPointF(100, 100), QPoint(0, 0), QPoint(0, delta),
+            Qt.MouseButton.NoButton, modifiers, Qt.ScrollPhase.NoScrollPhase, False,
+        )
+        screen.wheelEvent(event)
+
+    def test_plain_wheel_zooms_without_ctrl(self, screen):
+        self._wheel(screen, 120)
+        assert screen.zoom_percent() == 125
+        self._wheel(screen, -120)
+        assert screen.zoom_percent() == 100
+        self._wheel(screen, -120)
+        assert screen.zoom_percent() == 75
+
+    def test_wheel_without_ctrl_is_consumed(self, screen):
+        accepted = []
+
+        class Event:
+            def __init__(self, delta):
+                self._delta = delta
+            def angleDelta(self):
+                return QPoint(0, self._delta)
+            def modifiers(self):
+                return Qt.KeyboardModifier.NoModifier
+            def accept(self):
+                accepted.append(True)
+        screen.wheelEvent(Event(120))
+        assert accepted == [True]
+        assert screen.zoom_percent() == 125
 
 
 class TestTransform:
@@ -105,6 +136,66 @@ class TestTouch:
         )
         screen.mouseReleaseEvent(event)
         assert releases == ["primary"]
+
+
+class TestPan:
+    def press(self, screen, x, y, button=Qt.MouseButton.LeftButton):
+        event = QMouseEvent(
+            QEvent.Type.MouseButtonPress, QPointF(x, y), QPointF(x, y), button, button, Qt.KeyboardModifier.NoModifier,
+        )
+        screen.mousePressEvent(event)
+
+    def move(self, screen, x, y, buttons=Qt.MouseButton.LeftButton):
+        event = QMouseEvent(
+            QEvent.Type.MouseMove, QPointF(x, y), QPointF(x, y),
+            Qt.MouseButton.NoButton, buttons, Qt.KeyboardModifier.NoModifier,
+        )
+        screen.mouseMoveEvent(event)
+
+    def release(self, screen, x, y, button=Qt.MouseButton.LeftButton):
+        event = QMouseEvent(
+            QEvent.Type.MouseButtonRelease, QPointF(x, y), QPointF(x, y),
+            button, Qt.MouseButton.NoButton, Qt.KeyboardModifier.NoModifier,
+        )
+        screen.mouseReleaseEvent(event)
+
+    def test_drag_outside_screen_pans(self, screen):
+        touches = []
+        screen.touchPressed.connect(lambda *args: touches.append(args))
+        self.press(screen, 0, 0)
+        self.move(screen, 40, 25)
+        self.release(screen, 40, 25)
+        assert screen.pan_offset() == pytest.approx((40, 25))
+        assert touches == []
+        scale, offset_x, offset_y = screen._transform()
+        assert offset_x == pytest.approx((400 - 96 * scale) / 2 + 40)
+        assert offset_y == pytest.approx((300 - 96 * scale) / 2 + 25)
+
+    def test_drag_inside_screen_does_not_pan(self, screen):
+        scale, offset_x, offset_y = screen._transform()
+        touches = []
+        screen.touchPressed.connect(lambda *args: touches.append(args))
+        self.press(screen, offset_x + 10 * scale, offset_y + 10 * scale)
+        self.move(screen, offset_x + 50 * scale, offset_y + 50 * scale)
+        self.release(screen, offset_x + 50 * scale, offset_y + 50 * scale)
+        assert screen.pan_offset() == pytest.approx((0, 0))
+        assert touches and touches[0][0] == "primary"
+
+    def test_pan_shifts_touch_mapping(self, screen):
+        self.press(screen, 0, 0)
+        self.move(screen, 40, 25)
+        self.release(screen, 40, 25)
+        scale, offset_x, offset_y = screen._transform()
+        point = screen._map_to_screen_point(QPointF(offset_x + 10 * scale, offset_y + 20 * scale))
+        assert (point.x(), point.y()) == pytest.approx((10, 20))
+
+    def test_reset_zoom_resets_pan(self, screen):
+        self.press(screen, 0, 0)
+        self.move(screen, 30, 20)
+        self.release(screen, 30, 20)
+        assert screen.pan_offset() == pytest.approx((30, 20))
+        screen.reset_zoom()
+        assert screen.pan_offset() == pytest.approx((0, 0))
 
 
 class TestPaint:

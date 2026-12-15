@@ -192,6 +192,31 @@ QToolBar QToolButton::menu-indicator {
     border-radius: 6px;
 }
 
+/* ---- Бейдж версии и кнопка обновления (справа от настроек запуска) ---- */
+#versionBadge {
+    background: #3C3F41;
+    color: $text_primary;
+    border-radius: 6px;
+}
+
+#updateButton {
+    background: #4897FF;
+    color: #FFFFFF;
+    border: none;
+    border-radius: 6px;
+    padding: 0px;
+    font-size: 8pt;
+}
+
+#updateButton:hover {
+    background: #5AA6FF;
+}
+
+#updateButton:disabled {
+    background: #3B6FB5;
+    color: #D6E4FF;
+}
+
 /* ---- Кнопки управления окном ---- */
 #titleBarDragHandle {
     background: $toolbar_bg;

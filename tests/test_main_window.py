@@ -1,5 +1,7 @@
 """Интеграция MainWindow: открытие проекта, запуск/пауза/стоп симуляции, файлы."""
 
+from pathlib import Path
+
 import pytest
 from PyQt6.QtWidgets import QMessageBox
 
@@ -16,7 +18,7 @@ BROKEN_SCRIPT = "function onTick() this is not lua end"
 
 
 def console_text(window) -> str:
-    return window.console_dock.log_view.toPlainText()
+    return window.console_dock.all_text()
 
 
 class TestProjectLifecycle:
@@ -111,6 +113,56 @@ class TestSimulation:
         window._simulation_tick()
         window.run_button.setChecked(False)
         window.close()  # не падает и не зависает — регрессия exit-крэшей
+
+
+class TestConsoleTabs:
+    """Вкладки консоли: Terminal для системных сообщений, отдельные вкладки
+    для запущенных lua-скриптов; вкладки живут до перезапуска."""
+
+    def test_simulation_creates_script_console_tabs(self, main_window, tmp_path):
+        path = make_project_dir(
+            tmp_path / "proj", files={"main.lua": PRINT_SCRIPT, "other.lua": "x = 1\n"}
+        )
+        assert main_window._open_project_path(path)
+        main_window.run_button.setChecked(True)
+        assert main_window.console_dock.tab_names() == ["Terminal", "main.lua", "other.lua"]
+        main_window.run_button.setChecked(False)
+        # Вкладки сохраняются после остановки и переиспользуются при повторном запуске.
+        assert main_window.console_dock.tab_names() == ["Terminal", "main.lua", "other.lua"]
+        main_window.run_button.setChecked(True)
+        assert main_window.console_dock.tab_names() == ["Terminal", "main.lua", "other.lua"]
+
+    def test_script_print_goes_to_script_tab_and_system_to_terminal(self, main_window, tmp_path):
+        path = make_project_dir(tmp_path / "proj", files={"main.lua": PRINT_SCRIPT})
+        assert main_window._open_project_path(path)
+        main_window.run_button.setChecked(True)
+        main_window._simulation_tick()
+        assert "hello" in main_window.console_dock.tab_text("main.lua")
+        assert "hello" not in main_window.console_dock.tab_text("Terminal")
+        assert "Симуляция запущена" in main_window.console_dock.tab_text("Terminal")
+
+    def test_selected_scripts_only_get_tabs(self, main_window, tmp_path):
+        path = make_project_dir(
+            tmp_path / "proj", files={"main.lua": PRINT_SCRIPT, "other.lua": "x = 1\n"}
+        )
+        assert main_window._open_project_path(path)
+        main_window.run_options_button.set_value(["main.lua"])
+        main_window.run_button.setChecked(True)
+        assert main_window.console_dock.tab_names() == ["Terminal", "main.lua"]
+
+    def test_script_error_goes_to_script_tab(self, main_window, tmp_path):
+        path = make_project_dir(tmp_path / "proj", files={"main.lua": BROKEN_SCRIPT})
+        assert main_window._open_project_path(path)
+        main_window.run_button.setChecked(True)
+        assert "error" in main_window.console_dock.tab_text("main.lua").lower()
+
+    def test_system_messages_go_to_terminal(self, main_window, tmp_path):
+        path = make_project_dir(tmp_path / "proj", files={"main.lua": PRINT_SCRIPT})
+        assert main_window._open_project_path(path)
+        main_window.run_button.setChecked(True)
+        assert "Симуляция запущена" in main_window.console_dock.tab_text("Terminal")
+        main_window.run_button.setChecked(False)
+        assert "Симуляция остановлена" in main_window.console_dock.tab_text("Terminal")
 
 
 class TestExternalReload:
@@ -364,3 +416,375 @@ class TestTabCloseButtonSide:
         for index in range(tabs.count()):
             assert tabs.tabButton(index, QTabBar.ButtonPosition.LeftSide) is None
             assert tabs.tabButton(index, QTabBar.ButtonPosition.RightSide) is not None
+
+
+class TestSaveErrors:
+    """Ошибка записи project.json (OneDrive/read-only) не должна ронять
+    приложение — особенно при запуске, когда размер монитора загружается
+    программно и раньше вызывал project.save()."""
+
+    def _project_dir(self, tmp_path):
+        return make_project_dir(tmp_path / "proj", files={"main.lua": "x = 1\n"})
+
+    @staticmethod
+    def _deny_writes(monkeypatch, *, only: set[Path] | None = None):
+        import src.ui.main_window as main_window_mod
+
+        original = main_window_mod.write_text_with_retry
+        calls: list[Path] = []
+
+        def deny(path, text):
+            calls.append(path)
+            if only is None or path in only:
+                raise PermissionError(13, "Permission denied", str(path))
+            return original(path, text)
+
+        monkeypatch.setattr(main_window_mod, "write_text_with_retry", deny)
+        return calls
+
+    def test_open_project_does_not_save_metadata_during_load(self, main_window, tmp_path, monkeypatch):
+        path = self._project_dir(tmp_path)
+        calls = self._deny_writes(monkeypatch)
+        assert main_window._open_project_path(path) is True
+        assert calls == []
+        assert main_window._loading_project is False
+
+    def test_monitor_size_save_failure_is_reported_not_raised(
+        self, main_window, tmp_path, monkeypatch, dialog_stubs
+    ):
+        path = self._project_dir(tmp_path)
+        assert main_window._open_project_path(path)
+        self._deny_writes(monkeypatch)
+        main_window._on_monitor_size_changed(192, 96)
+        assert main_window.project.monitor_size == [192, 96]
+        assert dialog_stubs.messages
+        assert "Не удалось сохранить проект" in dialog_stubs.messages[-1]
+        assert "Permission denied" in dialog_stubs.messages[-1]
+        assert main_window._elevation_declined is True
+
+    def test_monitor_size_change_saves_metadata_when_writable(self, main_window, tmp_path):
+        import json
+
+        path = self._project_dir(tmp_path)
+        assert main_window._open_project_path(path)
+        main_window._on_monitor_size_changed(192, 96)
+        data = json.loads((path / "project.json").read_text(encoding="utf-8"))
+        assert data["monitor_size"] == [192, 96]
+
+    def test_palette_save_failure_is_reported_not_raised(
+        self, main_window, tmp_path, monkeypatch, dialog_stubs
+    ):
+        path = self._project_dir(tmp_path)
+        assert main_window._open_project_path(path)
+        self._deny_writes(monkeypatch)
+        main_window._on_custom_palette_changed(["#112233"])
+        assert main_window.project.custom_palette == ["#112233"]
+        assert dialog_stubs.messages
+        assert "Не удалось сохранить проект" in dialog_stubs.messages[-1]
+
+    def test_save_current_file_reports_metadata_write_error(
+        self, main_window, tmp_path, monkeypatch, dialog_stubs
+    ):
+        path = self._project_dir(tmp_path)
+        assert main_window._open_project_path(path)
+        main_window.editor_dock.editor.setPlainText("x = 2\n")
+        self._deny_writes(monkeypatch, only={path / "project.json"})
+        main_window._save_current_file()
+        assert (path / "main.lua").read_text(encoding="utf-8") == "x = 2\n"
+        assert dialog_stubs.messages
+        assert "Не удалось сохранить проект" in dialog_stubs.messages[-1]
+
+    def test_save_project_reports_write_error(
+        self, main_window, tmp_path, monkeypatch, dialog_stubs
+    ):
+        path = self._project_dir(tmp_path)
+        assert main_window._open_project_path(path)
+        self._deny_writes(monkeypatch)
+        assert main_window._save_project() is False
+        assert dialog_stubs.messages
+        assert "Не удалось сохранить проект" in dialog_stubs.messages[-1]
+
+    def test_save_current_file_requests_elevation_and_retries(
+        self, main_window, tmp_path, monkeypatch, dialog_stubs
+    ):
+        import src.ui.main_window as main_window_mod
+        from PyQt6.QtWidgets import QMessageBox
+
+        path = self._project_dir(tmp_path)
+        assert main_window._open_project_path(path)
+        main_window.editor_dock.editor.setPlainText("x = 2\n")
+        self._deny_writes(monkeypatch)
+        dialog_stubs.question_answer = QMessageBox.StandardButton.Yes
+        elevated_files: list[tuple[Path, str]] = []
+
+        def fake_elevated(files, root=None):
+            elevated_files.extend(files)
+            for target, content in files:
+                target.write_text(content, encoding="utf-8")
+            return True, ""
+
+        monkeypatch.setattr(main_window_mod, "run_elevated_write", fake_elevated)
+        main_window._save_current_file()
+        assert elevated_files
+        assert (path / "main.lua").read_text(encoding="utf-8") == "x = 2\n"
+        assert (path / "project.json").exists()
+        assert main_window.project.dirty == set()
+        assert dialog_stubs.messages == []
+
+    def test_save_current_file_elevation_declined_shows_warning(
+        self, main_window, tmp_path, monkeypatch, dialog_stubs
+    ):
+        import src.ui.main_window as main_window_mod
+        from PyQt6.QtWidgets import QMessageBox
+
+        path = self._project_dir(tmp_path)
+        assert main_window._open_project_path(path)
+        main_window.editor_dock.editor.setPlainText("x = 2\n")
+        self._deny_writes(monkeypatch)
+        dialog_stubs.question_answer = QMessageBox.StandardButton.No
+
+        def unexpected_elevated(_files, root=None):
+            raise AssertionError("elevated helper must not be called when declined")
+
+        monkeypatch.setattr(main_window_mod, "run_elevated_write", unexpected_elevated)
+        main_window._save_current_file()
+        assert (path / "main.lua").read_text(encoding="utf-8") == "x = 1\n"
+        assert dialog_stubs.messages
+        assert "Не удалось сохранить проект" in dialog_stubs.messages[-1]
+
+    def test_save_current_file_elevation_cancelled_shows_warning(
+        self, main_window, tmp_path, monkeypatch, dialog_stubs
+    ):
+        import src.ui.main_window as main_window_mod
+        from PyQt6.QtWidgets import QMessageBox
+
+        path = self._project_dir(tmp_path)
+        assert main_window._open_project_path(path)
+        main_window.editor_dock.editor.setPlainText("x = 2\n")
+        self._deny_writes(monkeypatch)
+        dialog_stubs.question_answer = QMessageBox.StandardButton.Yes
+        monkeypatch.setattr(
+            main_window_mod,
+            "run_elevated_write",
+            lambda _files, root=None: (False, "Запрос прав администратора отменён."),
+        )
+        main_window._save_current_file()
+        assert dialog_stubs.messages
+        assert "отменён" in dialog_stubs.messages[-1]
+
+    def test_rename_file_disk_error_is_reported_not_raised(
+        self, main_window, tmp_path, monkeypatch, dialog_stubs
+    ):
+        from pathlib import Path
+        from PyQt6.QtWidgets import QInputDialog
+
+        path = self._project_dir(tmp_path)
+        assert main_window._open_project_path(path)
+        monkeypatch.setattr(QInputDialog, "getText", lambda *args, **kwargs: ("renamed.lua", True))
+
+        def deny(*_args, **_kwargs):
+            raise PermissionError(13, "Permission denied", "locked")
+
+        monkeypatch.setattr(Path, "rename", deny)
+        main_window._rename_file_in_project("main.lua")
+        assert "main.lua" in main_window.project.files
+        assert dialog_stubs.messages
+
+    def test_remove_file_disk_error_is_reported_not_raised(
+        self, main_window, tmp_path, monkeypatch, dialog_stubs
+    ):
+        from pathlib import Path
+        from PyQt6.QtWidgets import QMessageBox
+
+        path = self._project_dir(tmp_path)
+        assert main_window._open_project_path(path)
+        dialog_stubs.question_answer = QMessageBox.StandardButton.Yes
+
+        def deny(*_args, **_kwargs):
+            raise PermissionError(13, "Permission denied", "locked")
+
+        monkeypatch.setattr(Path, "unlink", deny)
+        main_window._remove_file_from_project("main.lua")
+        assert "main.lua" in main_window.project.files
+        assert dialog_stubs.messages
+
+
+class TestFileStatusBadges:
+    def test_running_files_are_green_and_stop_returns_them_grey(self, main_window, tmp_path):
+        from src.modules.project_tree_dock import STATUS_IDLE, STATUS_RUNNING
+
+        path = make_project_dir(tmp_path / "proj", files={"main.lua": PRINT_SCRIPT})
+        assert main_window._open_project_path(path)
+        main_window.run_button.setChecked(True)
+        assert main_window._file_statuses.get("main.lua") == STATUS_RUNNING
+        main_window.run_button.setChecked(False)
+        assert main_window._file_statuses.get("main.lua") is None
+        item = main_window.project_tree_dock._file_items["main.lua"]
+        assert item.data(0, 0x0100 + 5) == STATUS_IDLE
+
+    def test_broken_file_is_marked_red(self, main_window, tmp_path):
+        from src.modules.project_tree_dock import STATUS_ERROR
+
+        path = make_project_dir(tmp_path / "broken", files={"main.lua": BROKEN_SCRIPT})
+        assert main_window._open_project_path(path)
+        main_window.run_button.setChecked(True)
+        assert main_window._file_statuses.get("main.lua") == STATUS_ERROR
+        item = main_window.project_tree_dock._file_items["main.lua"]
+        assert item.data(0, 0x0100 + 5) == STATUS_ERROR
+
+    def test_runtime_error_marks_file_red(self, main_window, tmp_path):
+        from src.modules.project_tree_dock import STATUS_ERROR, STATUS_RUNNING
+
+        script = "function onTick()\n    error(\"boom\")\nend\n"
+        path = make_project_dir(tmp_path / "runtime", files={"main.lua": script})
+        assert main_window._open_project_path(path)
+        main_window.run_button.setChecked(True)
+        assert main_window._file_statuses.get("main.lua") == STATUS_RUNNING
+        main_window._simulation_tick()
+        assert main_window._file_statuses.get("main.lua") == STATUS_ERROR
+        item = main_window.project_tree_dock._file_items["main.lua"]
+        assert item.data(0, 0x0100 + 5) == STATUS_ERROR
+
+    def test_opening_another_project_resets_statuses(self, main_window, tmp_path):
+        path = make_project_dir(tmp_path / "broken", files={"main.lua": BROKEN_SCRIPT})
+        assert main_window._open_project_path(path)
+        main_window.run_button.setChecked(True)
+        assert main_window._file_statuses
+        good = make_project_dir(tmp_path / "good", files={"main.lua": PRINT_SCRIPT})
+        assert main_window._open_project_path(good)
+        assert main_window._file_statuses == {}
+
+
+class TestVersionBadgeAndUpdates:
+    def test_badge_shows_current_version_and_fixed_width(self, main_window):
+        from src.version import APP_VERSION
+
+        assert main_window.version_badge.objectName() == "versionBadge"
+        assert main_window.version_badge.text() == f"v{APP_VERSION}"
+        assert main_window.version_badge.width() == 70
+        assert main_window.version_badge.height() == 30
+
+    def test_update_button_hidden_initially_and_styled(self, main_window):
+        from src.ui.main_window import ICON_DOWNLOAD
+
+        assert main_window.update_button.objectName() == "updateButton"
+        assert main_window.update_button.text() == "Обновить"
+        assert main_window.update_button.minimumWidth() == 70
+        assert main_window.update_button.height() == 30
+        assert not main_window.update_button.icon().isNull()
+        assert ICON_DOWNLOAD.is_file()
+        assert main_window.update_button_action.isVisible() is False
+        assert main_window.version_badge_action.isVisible() is True
+
+    def test_available_update_replaces_badge_with_button(self, main_window):
+        from src.updater import UpdateInfo
+
+        import src.updater as updater_mod
+
+        info = UpdateInfo("2.0.0", "v2.0.0", "https://example.com/setup.exe", "https://example.com/rel")
+        main_window._on_update_checked(info)
+        assert main_window._update_info is info
+        assert not main_window.version_badge_action.isVisible()
+        assert main_window.update_button_action.isVisible()
+        assert "2.0.0" in main_window.update_button.toolTip()
+        assert main_window.update_button.width() >= 70
+
+    def test_up_to_date_manual_check_informs_user(self, main_window, dialog_stubs):
+        import src.updater as updater_mod
+
+        main_window._update_check_manual = True
+        main_window._on_update_checked(None)
+        assert main_window.version_badge_action.isVisible()
+        assert not main_window.update_button_action.isVisible()
+        assert dialog_stubs.messages and "последняя версия" in dialog_stubs.messages[-1]
+        # автоматическая проверка (manual=False) молча обновляет подсказку
+        dialog_stubs.messages.clear()
+        main_window._update_check_manual = False
+        main_window._on_update_checked(None)
+        assert dialog_stubs.messages == []
+
+    def test_check_failure_is_silent_on_auto_and_reported_on_manual(self, main_window, dialog_stubs):
+        main_window._update_check_manual = False
+        main_window._on_update_check_failed("no network")
+        assert dialog_stubs.messages == []
+        assert main_window._update_check_running is False
+        main_window._update_check_manual = True
+        main_window._on_update_check_failed("no network")
+        assert dialog_stubs.messages and "no network" in dialog_stubs.messages[-1]
+
+    def test_start_update_check_schedules_single_shot(self, main_window):
+        from src.ui.main_window import UPDATE_CHECK_DELAY_MS
+
+        assert not hasattr(main_window, "_update_check_timer")
+        main_window.start_update_check()
+        timer = main_window._update_check_timer
+        assert timer.isSingleShot()
+        assert timer.interval() == UPDATE_CHECK_DELAY_MS
+        assert timer.isActive()
+        timer.stop()
+
+    def test_check_runs_in_background_and_updates_ui(self, main_window, monkeypatch):
+        import src.updater as updater_mod
+        from src.updater import UpdateInfo
+
+        info = UpdateInfo("3.0.0", "v3.0.0", "https://example.com/setup.exe", "https://example.com/rel")
+        checked = []
+        main_window.updateChecked.connect(checked.append)
+        monkeypatch.setattr(updater_mod, "check_for_update", lambda: info)
+        main_window._check_for_updates(manual=True)
+        # worker — фоновый поток; ждём, пока сигнал дойдёт до UI-потока
+        import time
+        deadline = time.monotonic() + 5
+        while not checked and time.monotonic() < deadline:
+            from PyQt6.QtWidgets import QApplication
+            QApplication.processEvents()
+            time.sleep(0.01)
+        assert checked == [info]
+        assert main_window._update_check_running is False
+
+    def test_click_without_installer_opens_release_page(self, main_window, monkeypatch):
+        from PyQt6.QtGui import QDesktopServices
+        from src.updater import UpdateInfo
+
+        opened = []
+        monkeypatch.setattr(QDesktopServices, "openUrl", lambda url: opened.append(url.toString()))
+        info = UpdateInfo("4.0.0", "v4.0.0", None, "https://example.com/rel")
+        main_window._update_info = info
+        main_window._on_update_clicked()
+        assert opened == ["https://example.com/rel"]
+
+    def test_click_with_installer_downloads_and_launches_when_done(self, main_window, monkeypatch, dialog_stubs, tmp_path):
+        import src.updater as updater_mod
+        from src.updater import UpdateInfo
+        from PyQt6.QtWidgets import QApplication
+        import time
+
+        info = UpdateInfo("5.0.0", "v5.0.0", "https://example.com/setup.exe", "https://example.com/rel")
+        main_window._update_info = info
+        installer = tmp_path / "setup.exe"
+        installer.write_bytes(b"x")
+        launched = []
+        monkeypatch.setattr(updater_mod, "download_installer", lambda _info: installer)
+        monkeypatch.setattr(updater_mod, "launch_installer", lambda path: launched.append(str(path)) or True)
+        main_window._on_update_clicked()
+        assert main_window._update_downloading is True
+        assert not main_window.update_button.isEnabled()
+        deadline = time.monotonic() + 5
+        while main_window._update_downloading and time.monotonic() < deadline:
+            QApplication.processEvents()
+            time.sleep(0.01)
+        assert main_window._update_downloading is False
+        assert launched == [str(installer)]
+        assert main_window.update_button.isEnabled()
+        assert main_window.update_button.text() == "Обновить"
+        assert dialog_stubs.messages and "установщик" in dialog_stubs.messages[-1].lower()
+
+    def test_download_failure_restores_button_and_warns(self, main_window, dialog_stubs):
+        main_window._update_downloading = True
+        main_window.update_button.setEnabled(False)
+        main_window.update_button.setText("Загрузка…")
+        main_window._on_update_download_failed("disk full")
+        assert main_window._update_downloading is False
+        assert main_window.update_button.isEnabled()
+        assert main_window.update_button.text() == "Обновить"
+        assert dialog_stubs.messages and "disk full" in dialog_stubs.messages[-1]

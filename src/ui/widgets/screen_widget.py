@@ -20,8 +20,8 @@ class ScreenWidget(QWidget):
     симуляция экрана Stormworks-микроконтроллера (аналог превью в Pony IDE).
 
     Границы экрана всегда обведены красной рамкой. Масштаб настраивается
-    поверх автоподгонки под размер дока — колесом с `Ctrl` (как в редакторе
-    кода) или кнопками `MonitorDock`; `zoomChanged` уведомляет о новом
+    поверх автоподгонки под размер дока — просто колесом мыши над превью
+    или кнопками `MonitorDock`; `zoomChanged` уведомляет о новом
     значении (в процентах), чтобы внешний UI мог отразить его независимо
     от того, что вызвало изменение.
 
@@ -63,6 +63,13 @@ class ScreenWidget(QWidget):
         self._commands: list[tuple] = []
         self._screen_size = (96, 96)
         self._zoom = 1.0
+        # Смещение превью при перетаскивании за чёрное поле вокруг экрана
+        # (ЛКМ вне рабочей области экрана).
+        self._pan_x = 0.0
+        self._pan_y = 0.0
+        self._dragging = False
+        self._drag_start_pos = QPointF()
+        self._drag_start_pan = (0.0, 0.0)
         self.setMinimumSize(96, 96)
         self.setFocusPolicy(Qt.FocusPolicy.WheelFocus)
         # Кэш отрисованной карты: скрипт обычно рисует карту каждый тик с
@@ -78,6 +85,10 @@ class ScreenWidget(QWidget):
         self._map_terrain_connected: object | None = None
 
     def update_screen(self, commands: list[tuple], width: int, height: int) -> None:
+        if (width, height) != self._screen_size:
+            # Смена разрешения — возвращаем превью в центр.
+            self._pan_x = 0.0
+            self._pan_y = 0.0
         self._commands = commands
         self._screen_size = (width, height)
         self.update()
@@ -90,7 +101,16 @@ class ScreenWidget(QWidget):
         self._set_zoom(self._zoom - self.ZOOM_STEP)
 
     def reset_zoom(self) -> None:
+        self.reset_pan()
         self._set_zoom(1.0)
+
+    def pan_offset(self) -> tuple[float, float]:
+        return self._pan_x, self._pan_y
+
+    def reset_pan(self) -> None:
+        self._pan_x = 0.0
+        self._pan_y = 0.0
+        self.update()
 
     def zoom_percent(self) -> int:
         return round(self._zoom * 100)
@@ -101,11 +121,13 @@ class ScreenWidget(QWidget):
         self.update()
 
     def wheelEvent(self, event) -> None:
-        if event.modifiers() & Qt.KeyboardModifier.ControlModifier:
-            self.zoom_in() if event.angleDelta().y() > 0 else self.zoom_out()
-            event.accept()
-            return
-        super().wheelEvent(event)
+        # Зум — просто колесом мыши (без Ctrl), прямо над превью монитора.
+        delta = event.angleDelta().y()
+        if delta > 0:
+            self.zoom_in()
+        elif delta < 0:
+            self.zoom_out()
+        event.accept()
 
     # ---- преобразование координат виджет <-> экран ----
     def _transform(self) -> tuple[float, float, float] | None:
@@ -116,8 +138,8 @@ class ScreenWidget(QWidget):
             return None
         base_scale = min(self.width() / screen_w, self.height() / screen_h)
         scale = base_scale * self._zoom
-        offset_x = (self.width() - screen_w * scale) / 2
-        offset_y = (self.height() - screen_h * scale) / 2
+        offset_x = (self.width() - screen_w * scale) / 2 + self._pan_x
+        offset_y = (self.height() - screen_h * scale) / 2 + self._pan_y
         return scale, offset_x, offset_y
 
     def _map_to_screen_point(self, pos: QPointF) -> QPointF | None:
@@ -146,11 +168,32 @@ class ScreenWidget(QWidget):
         point = self._map_to_screen_point(event.position())
         if point is not None:
             self.touchPressed.emit(slot, point.x(), point.y())
+        elif slot == "primary":
+            # ЛКМ вне рабочей области экрана (на чёрном поле вокруг него) —
+            # начинаем перетаскивать (панорамировать) превью монитора.
+            self._dragging = True
+            self._drag_start_pos = event.position()
+            self._drag_start_pan = (self._pan_x, self._pan_y)
+            self.setCursor(Qt.CursorShape.ClosedHandCursor)
         event.accept()
+
+    def mouseMoveEvent(self, event) -> None:
+        if self._dragging and event.buttons() & Qt.MouseButton.LeftButton:
+            delta = event.position() - self._drag_start_pos
+            self._pan_x = self._drag_start_pan[0] + delta.x()
+            self._pan_y = self._drag_start_pan[1] + delta.y()
+            self.update()
+            event.accept()
+            return
+        super().mouseMoveEvent(event)
 
     def mouseReleaseEvent(self, event) -> None:
         if event.button() == Qt.MouseButton.LeftButton:
-            self.touchReleased.emit("primary")
+            if self._dragging:
+                self._dragging = False
+                self.unsetCursor()
+            else:
+                self.touchReleased.emit("primary")
         elif event.button() == Qt.MouseButton.RightButton:
             self.touchReleased.emit("secondary")
         else:

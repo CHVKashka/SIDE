@@ -7,12 +7,16 @@
 ; Перед компиляцией должна быть собрана сама программа:
 ;   .venv\Scripts\python.exe -m PyInstaller StormworksIDE.spec --noconfirm
 ;
-; Установка per-user (без UAC): по умолчанию —
-; %LOCALAPPDATA%\Programs\StormworksIDE, папку можно сменить на любую.
+; Установка per-user, но с однократным запросом прав администратора (UAC)
+; при установке: по умолчанию — %LOCALAPPDATA%\Programs\StormworksIDE,
+; папку можно сменить на любую. Само приложение затем работает без прав
+; администратора; права запрашиваются только при необходимости (например,
+; если папка проекта недоступна для записи).
 ; НЕ рекомендуется Program Files: приложение хранит настройки
 ; (config\settings.ini, custom-темы, пользовательские библиотеки) рядом с
 ; exe в _internal — в защищённых папках Windows запретит запись.
 
+; Версия должна совпадать с APP_VERSION в src/version.py (проверяется тестом).
 #define public AppVersion "1.0.0"
 
 [Setup]
@@ -23,7 +27,7 @@ AppPublisher=StormworksIDE
 DefaultDirName={localappdata}\Programs\StormworksIDE
 DefaultGroupName=StormworksIDE
 DisableProgramGroupPage=yes
-PrivilegesRequired=lowest
+PrivilegesRequired=admin
 WizardStyle=modern
 SetupIconFile=..\Stormworks_IDE.ico
 UninstallDisplayIcon={app}\StormworksIDE.exe
@@ -50,4 +54,4 @@ Name: "{autodesktop}\StormworksIDE"; Filename: "{app}\StormworksIDE.exe"; Workin
 
 [Run]
 ; Чекбокс «Запустить программу» на последней странице (в тихой установке пропускается)
-Filename: "{app}\StormworksIDE.exe"; Description: "{cm:LaunchProgram,StormworksIDE}"; Flags: nowait postinstall skipifsilent
+Filename: "{app}\StormworksIDE.exe"; Description: "{cm:LaunchProgram,StormworksIDE}"; Flags: nowait postinstall skipifsilent runasoriginaluser

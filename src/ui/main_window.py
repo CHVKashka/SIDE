@@ -1,8 +1,9 @@
 import json
+import threading
 import time
 from pathlib import Path
 
-from PyQt6.QtCore import QEvent, QPoint, QRect, QRectF, QSize, Qt, QTimer, QUrl
+from PyQt6.QtCore import QEvent, QPoint, QRect, QRectF, QSize, Qt, QTimer, QUrl, pyqtSignal
 from PyQt6.QtGui import (
     QActionGroup,
     QColor,
@@ -35,6 +36,7 @@ from src.engine.map.map_renderer import shutdown_map_renderer
 from src.engine.runtime.simulator_network import SimulatorNetwork, compute_active_connections
 from src.lua import libraries
 from src.project import recent_projects
+from src import updater
 from src.i18n import available_languages, get_language, set_language, t
 from src.modules.color_picker_dock import ColorPickerDock
 from src.modules.connections_dock import ConnectionsDock
@@ -44,8 +46,21 @@ from src.modules.libraries_dock import LibrariesDock
 from src.modules.log_dock import LogDock
 from src.modules.monitor_dock import MonitorDock
 from src.modules.output_dock import OutputDock
-from src.modules.project_tree_dock import ProjectTreeDock
-from src.project.project import BroadcastConfig, Project, ReceiveConfig, TouchscreenConfig
+from src.modules.project_tree_dock import (
+    STATUS_ERROR,
+    STATUS_IDLE,
+    STATUS_RUNNING,
+    ProjectTreeDock,
+)
+from src.project.file_io import write_text_with_retry
+from src.project.project import (
+    METADATA_FILENAME,
+    BroadcastConfig,
+    Project,
+    ReceiveConfig,
+    TouchscreenConfig,
+)
+from src.tools.elevation import run_elevated_write
 from src.ui.win_native_frame import disable_native_frame, enable_native_frame
 from src.ui.dialogs.api_help_dialog import ApiHelpDialog
 from src.ui.dialogs.channel_picker_dialog import ChannelPickerDialog
@@ -58,6 +73,7 @@ from src.ui.theme.theme_manager import load_active_theme
 from src.ui.dialogs.theme_settings_dialog import ThemeSettingsDialog
 from src.ui.widgets.multi_file_select_button import MultiFileSelectButton
 from src.ui.widgets.window_drag_handle import TitleBarDragHandle
+from src.version import APP_VERSION, GITHUB_URL
 
 LIBRARIES_ENABLED_SETTING = "Libraries/enabled"
 
@@ -75,6 +91,14 @@ ICON_MINIMIZE = ICONS_DIR / "minimize_24dp_E3E3E3_FILL0_wght400_GRAD0_opsz24.svg
 ICON_MAXIMIZE = ICONS_DIR / "maximize_24dp_E3E3E3_FILL0_wght400_GRAD0_opsz24.svg"
 ICON_RESTORE = ICONS_DIR / "restore_24dp_E3E3E3_FILL0_wght400_GRAD0_opsz24.svg"
 ICON_CLOSE_WINDOW = ICONS_DIR / "close_24dp_E3E3E3_FILL0_wght400_GRAD0_opsz24.svg"
+ICON_DOWNLOAD = ICONS_DIR / "download_24dp_E3E3E3_FILL0_wght400_GRAD0_opsz24.svg"
+
+# Бейдж версии в тулбаре и кнопка обновления (см. _setup_version_badge).
+VERSION_BADGE_WIDTH = 70
+VERSION_BADGE_HEIGHT = 30
+# Задержка перед автоматической проверкой обновлений при старте — окно
+# успевает показаться, а сеть не тормозит запуск.
+UPDATE_CHECK_DELAY_MS = 1500
 
 # Своя рамка окна — см. MainWindow._maybe_start_edge_resize и
 # TitleBarDragHandle для того, почему это Qt.FramelessWindowHint +
@@ -112,7 +136,7 @@ SIMULATION_TICK_MS = -(-1000 // SIMULATION_TICKS_PER_SECOND)  # 17 мс
 # главную страницу репозитория (issue-трекера/шаблона багрепорта ещё нет);
 # когда он появится, здесь достаточно поменять URL, например на
 # BUG_REPORT_URL + "/issues/new".
-BUG_REPORT_URL = "https://github.com/CHVKashka/StormworksIDE"
+BUG_REPORT_URL = GITHUB_URL
 
 
 def _icon(path: Path) -> QIcon:
@@ -144,6 +168,13 @@ def _channels_by_source_equal(a: dict[str, list[int]], b: dict[str, list[int]]) 
 
 
 class MainWindow(QMainWindow):
+    # Сигналы фоновой проверки/загрузки обновлений: рабочие потоки не трогают
+    # виджеты напрямую, а эмитят их — Qt доставляет вызов в поток UI.
+    updateChecked = pyqtSignal(object)
+    updateCheckFailed = pyqtSignal(str)
+    updateDownloaded = pyqtSignal(str)
+    updateDownloadFailed = pyqtSignal(str)
+
     def __init__(self):
         super().__init__()
 
@@ -176,6 +207,26 @@ class MainWindow(QMainWindow):
         # setPlainText() при загрузке файла тоже эмитит textChanged, и без
         # этого флага загрузка файла помечала бы его "не сохранённым".
         self._loading_file = False
+        # Пока True, программная загрузка проекта (load_monitor_size и т.п.)
+        # не сохраняет project.json: это восстановление состояния, а не
+        # действие пользователя. Папка проекта может быть временно
+        # недоступна для записи (OneDrive/read-only), и падение из слота Qt
+        # при запуске недопустимо.
+        self._loading_project = False
+        # Пользователь уже отказался от запроса прав администратора для
+        # автоматических сохранений метаданных — не спрашиваем повторно
+        # (явные сохранения Ctrl+S всё равно спрашивают).
+        self._elevation_declined = False
+        # Состояния файлов для цветной точки в бейдже дерева проекта:
+        # idle (серое) / running (зелёное) / error (красное).
+        self._file_statuses: dict[str, str] = {}
+        # Обновления: результат проверки, идут ли сейчас фоновые запросы и
+        # запросил ли пользователь проверку вручную (тогда об ошибке/отсутствии
+        # обновления стоит сообщить, а при автопроверке — молча).
+        self._update_info: updater.UpdateInfo | None = None
+        self._update_check_running = False
+        self._update_check_manual = False
+        self._update_downloading = False
 
         # Список включённых библиотек нужен уже здесь — `_load_initial_project()`
         # ниже открывает вкладку и через `_set_editor_text` сразу же пересчитывает
@@ -733,6 +784,7 @@ class MainWindow(QMainWindow):
         self.run_options_button.setFixedSize(_TOOLBAR_ICON_BUTTON_SIZE)
         self.toolbar.addWidget(self.run_options_button)
 
+        self._setup_version_badge()
         self._setup_window_controls()
 
         self._network: SimulatorNetwork | None = None
@@ -741,6 +793,168 @@ class MainWindow(QMainWindow):
         self._sim_timer.timeout.connect(self._simulation_tick)
         self._tick_window_start = 0.0
         self._tick_window_count = 0
+
+    def _setup_version_badge(self) -> None:
+        """Бейдж версии справа от кнопки настроек запуска и кнопка «Обновить»,
+        которая показывается вместо него, когда на GitHub есть новый релиз
+        (см. _check_for_updates)."""
+        self.version_badge = QLabel(f"v{APP_VERSION}", self.toolbar)
+        self.version_badge.setObjectName("versionBadge")
+        self.version_badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.version_badge.setFixedSize(VERSION_BADGE_WIDTH, VERSION_BADGE_HEIGHT)
+        self.version_badge.setToolTip(t("version.tooltip", version=APP_VERSION))
+        self.version_badge_action = self.toolbar.addWidget(self.version_badge)
+
+        self.update_button = QToolButton(self.toolbar)
+        self.update_button.setObjectName("updateButton")
+        self.update_button.setIcon(_icon(ICON_DOWNLOAD))
+        self.update_button.setIconSize(QSize(12, 12))
+        self.update_button.setText(t("update.button"))
+        self.update_button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextBesideIcon)
+        self.update_button.setFixedHeight(VERSION_BADGE_HEIGHT)
+        self.update_button.setMinimumWidth(VERSION_BADGE_WIDTH)
+        self.update_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.update_button.setToolTip(t("update.button_tooltip"))
+        self.update_button.setAutoRaise(True)
+        self.update_button.clicked.connect(self._on_update_clicked)
+        self.update_button_action = self.toolbar.addWidget(self.update_button)
+        self.update_button_action.setVisible(False)
+        self.updateChecked.connect(self._on_update_checked)
+        self.updateCheckFailed.connect(self._on_update_check_failed)
+        self.updateDownloaded.connect(self._on_update_downloaded)
+        self.updateDownloadFailed.connect(self._on_update_download_failed)
+
+    def _show_update_button(self, info: updater.UpdateInfo) -> None:
+        """Меняет бейдж версии на кнопку «Обновить» (цвет #4897FF, иконка
+        download_24dp) — бейдж и кнопка занимают одно и то же место в тулбаре."""
+        self.version_badge_action.setVisible(False)
+        self.update_button.setText(t("update.button"))
+        self.update_button.setEnabled(True)
+        self.update_button.ensurePolished()
+        self.update_button.setFixedWidth(
+            max(VERSION_BADGE_WIDTH, self.update_button.sizeHint().width())
+        )
+        self.update_button.setToolTip(
+            t("update.button_tooltip_version", version=info.version)
+            if info.download_url
+            else t("update.button_tooltip_release", version=info.version)
+        )
+        self.update_button_action.setVisible(True)
+
+    def start_update_check(self) -> None:
+        """Запускает отложенную проверку обновлений при старте приложения.
+
+        Вызывается из main() после показа окна, а не из __init__: тесты
+        создают MainWindow напрямую и не должны ходить в сеть."""
+        self._update_check_timer = QTimer(self)
+        self._update_check_timer.setSingleShot(True)
+        self._update_check_timer.setInterval(UPDATE_CHECK_DELAY_MS)
+        self._update_check_timer.timeout.connect(lambda: self._check_for_updates(manual=False))
+        self._update_check_timer.start()
+
+    def _check_for_updates(self, manual: bool = False) -> None:
+        """Проверяет наличие нового релиза на GitHub в фоновом потоке."""
+        if self._update_check_running:
+            return
+        self._update_check_running = True
+        self._update_check_manual = manual
+        if manual:
+            self.version_badge.setToolTip(t("update.checking"))
+
+        checked_signal = self.updateChecked
+        failed_signal = self.updateCheckFailed
+        emit = MainWindow._emit_update_signal
+
+        def worker() -> None:
+            try:
+                info = updater.check_for_update()
+            except Exception as error:  # noqa: BLE001 — сеть/формат не должны ронять приложение
+                emit(failed_signal, str(error))
+            else:
+                emit(checked_signal, info)
+
+        threading.Thread(target=worker, name="update-check", daemon=True).start()
+
+    @staticmethod
+    def _emit_update_signal(signal, *args) -> None:
+        """Эмитит сигнал обновления из фонового потока, переживая удаление окна."""
+        try:
+            signal.emit(*args)
+        except RuntimeError:
+            pass  # окно уже закрыто/удалено — результат проверки не нужен
+
+    def _on_update_checked(self, info) -> None:
+        self._update_check_running = False
+        manual = self._update_check_manual
+        self._update_check_manual = False
+        if info is None:
+            self.version_badge.setToolTip(t("version.tooltip", version=APP_VERSION))
+            if manual:
+                QMessageBox.information(
+                    self, t("update.title"), t("update.up_to_date", version=APP_VERSION)
+                )
+            return
+        self._update_info = info
+        self._show_update_button(info)
+
+    def _on_update_check_failed(self, error: str) -> None:
+        self._update_check_running = False
+        manual = self._update_check_manual
+        self._update_check_manual = False
+        self.version_badge.setToolTip(t("version.tooltip", version=APP_VERSION))
+        if manual:
+            QMessageBox.warning(self, t("update.title"), t("update.check_failed", error=error))
+
+    def _on_update_clicked(self) -> None:
+        """Клик по кнопке «Обновить»: скачивает установщик или открывает релиз."""
+        if self._update_downloading:
+            return
+        info = self._update_info
+        if info is None:
+            self._check_for_updates(manual=True)
+            return
+        if not info.download_url:
+            QDesktopServices.openUrl(QUrl(info.release_url))
+            return
+        self._update_downloading = True
+        self.update_button.setEnabled(False)
+        self.update_button.setText(t("update.downloading"))
+        self.update_button.setToolTip(t("update.downloading"))
+
+        downloaded_signal = self.updateDownloaded
+        failed_signal = self.updateDownloadFailed
+        emit = MainWindow._emit_update_signal
+
+        def worker() -> None:
+            try:
+                path = updater.download_installer(info)
+            except Exception as error:  # noqa: BLE001
+                emit(failed_signal, str(error))
+            else:
+                emit(downloaded_signal, str(path))
+
+        threading.Thread(target=worker, name="update-download", daemon=True).start()
+
+    def _on_update_downloaded(self, path: str) -> None:
+        self._update_downloading = False
+        self.update_button.setEnabled(True)
+        self.update_button.setText(t("update.button"))
+        if self._update_info is not None:
+            self._show_update_button(self._update_info)
+        if not updater.launch_installer(Path(path)):
+            QMessageBox.warning(
+                self, t("update.title"), t("update.launch_failed", path=path)
+            )
+            return
+        QMessageBox.information(self, t("update.title"), t("update.started"))
+
+    def _on_update_download_failed(self, error: str) -> None:
+        self._update_downloading = False
+        self.update_button.setEnabled(True)
+        self.update_button.setText(t("update.button"))
+        if self._update_info is not None:
+            self._show_update_button(self._update_info)
+        QMessageBox.warning(self, t("update.title"), t("update.download_failed", error=error))
 
     def _setup_window_controls(self) -> None:
         """Кнопки управления окном (свернуть/развернуть/закрыть) — заменяют
@@ -871,6 +1085,7 @@ class MainWindow(QMainWindow):
         if self.project is None or self.current_file_name is None:
             self.run_button.setChecked(False)
             return
+        self._reset_file_statuses()
 
         screen_width, screen_height = self.monitor_dock.selected_size()
         network = SimulatorNetwork(
@@ -895,6 +1110,11 @@ class MainWindow(QMainWindow):
         sources = {name: self.project.files[name] for name in selected_names if name in self.project.files}
         if self.current_file_name in sources:
             sources[self.current_file_name] = self.editor_dock.editor.toPlainText()
+        # У каждого запускаемого lua-скрипта своя консоль; вкладки живут до
+        # перезапуска приложения (повторный запуск переиспользует их).
+        for name in selected_names:
+            if name in self.project.files:
+                self.console_dock.ensure_tab(name)
         network.load(sources)
 
         current_sim = network.simulators.get(self.current_file_name)
@@ -908,6 +1128,10 @@ class MainWindow(QMainWindow):
             self.run_button.setChecked(False)
             return
 
+        for filename, simulator in network.simulators.items():
+            self._set_file_status(
+                filename, STATUS_RUNNING if simulator.is_loaded else STATUS_ERROR
+            )
         self._network = network
         self.pause_button.setEnabled(True)
         self.pause_button.setChecked(False)
@@ -923,6 +1147,9 @@ class MainWindow(QMainWindow):
     def _stop_simulation(self) -> None:
         self._sim_timer.stop()
         self._network = None
+        for filename, status in list(self._file_statuses.items()):
+            if status == STATUS_RUNNING:
+                self._set_file_status(filename, STATUS_IDLE)
         self.pause_button.setEnabled(False)
         self.pause_button.setChecked(False)
         self.speed_label.setText(t("run.speed_idle"))
@@ -966,20 +1193,39 @@ class MainWindow(QMainWindow):
     def _log_console(self, message: str) -> None:
         self.console_dock.append_message(message)
 
+    def _set_file_status(self, filename: str, status: str) -> None:
+        """Обновляет состояние файла (точка в бейдже дерева проекта)."""
+        if status == STATUS_IDLE:
+            self._file_statuses.pop(filename, None)
+        else:
+            self._file_statuses[filename] = status
+        self.project_tree_dock.set_file_status(filename, status)
+
+    def _reset_file_statuses(self) -> None:
+        """Сбрасывает состояния всех файлов в idle (серое)."""
+        self._file_statuses = {}
+        self.project_tree_dock.set_file_statuses({})
+
     def _log_console_error(self, message: str) -> None:
         self.console_dock.append_error(t("console.error", message=message))
         self.run_button.setChecked(False)
 
     def _log_network_print(self, filename: str, message: str) -> None:
-        self.console_dock.append_message(f"[{filename}] {message}")
+        self.console_dock.append_message(message, tab=filename)
 
     def _log_network_error(self, filename: str, message: str) -> None:
         """Ошибка одного файла сети не должна глушить остальные — сеть
         останавливается только если упал ИМЕННО текущий открытый файл
         (тот, что показывают доки)."""
-        self.console_dock.append_error(t("console.error_file", filename=filename, message=message))
+        self.console_dock.append_error(
+            t("console.error_file", filename=filename, message=message), tab=filename
+        )
+        self._set_file_status(filename, STATUS_ERROR)
         if filename == self.current_file_name:
             self.run_button.setChecked(False)
+            # Подробности — во вкладке скрипта; в Terminal — системное
+            # сообщение о том, что симуляция остановлена из-за ошибки.
+            self._log_console_error(t("run.error_current_file", filename=filename))
 
     # ---- проект ----
     def _load_initial_project(self) -> None:
@@ -1014,7 +1260,7 @@ class MainWindow(QMainWindow):
         project = Project.new_unsaved(name=t("project.unsaved_default_name"))
         self.project = project
         self.color_picker_dock.set_custom_palette(project.custom_palette)
-        self.monitor_dock.load_monitor_size(project.monitor_size)
+        self._load_monitor_size_silently(project.monitor_size)
         # Выбор файлов для запуска — состояние сессии, не проекта: у нового/
         # только что открытого проекта всегда начинаем с "Все файлы проекта".
         self.run_options_button.set_value("all")
@@ -1023,6 +1269,7 @@ class MainWindow(QMainWindow):
         self._library_tabs = set()
         self._library_dirty = set()
         self._set_editor_text(project.read_file("main.lua"))
+        self._reset_file_statuses()
         self.project_tree_dock.show_project(project)
         self._sync_tabs()
         self._update_window_title()
@@ -1188,12 +1435,13 @@ class MainWindow(QMainWindow):
 
         self.project = project
         self.color_picker_dock.set_custom_palette(project.custom_palette)
-        self.monitor_dock.load_monitor_size(project.monitor_size)
+        self._load_monitor_size_silently(project.monitor_size)
         # Выбор файлов для запуска — состояние сессии, не проекта: у нового/
         # только что открытого проекта всегда начинаем с "Все файлы проекта".
         self.run_options_button.set_value("all")
         recent_projects.add_recent_project(project.path)
         self._reset_disk_state()  # для автообновления внешних изменений
+        self._reset_file_statuses()
         self.current_file_name = "main.lua"
         self._open_tabs = ["main.lua"]
         self._library_tabs = set()
@@ -1221,11 +1469,12 @@ class MainWindow(QMainWindow):
 
         self.project = project
         self.color_picker_dock.set_custom_palette(project.custom_palette)
-        self.monitor_dock.load_monitor_size(project.monitor_size)
+        self._load_monitor_size_silently(project.monitor_size)
         # Выбор файлов для запуска — состояние сессии, не проекта: у нового/
         # только что открытого проекта всегда начинаем с "Все файлы проекта".
         self.run_options_button.set_value("all")
         recent_projects.add_recent_project(project.path)
+        self._reset_file_statuses()
         self.project_tree_dock.show_project(project)
         self._open_tabs = []
         self._library_tabs = set()
@@ -1620,6 +1869,108 @@ class MainWindow(QMainWindow):
         finally:
             self._loading_file = was_loading
 
+    def _report_save_error(self, error: OSError, *, show_error: bool = True) -> None:
+        """Сообщает об ошибке записи на диск, не роняя приложение.
+
+        Папка проекта может быть временно недоступна для записи (OneDrive,
+        антивирус, права доступа). Исключение из слота Qt завершило бы
+        приложение, поэтому показываем предупреждение и пишем в консоль."""
+        message = t("msg.project_save_failed", error=error)
+        self.console_dock.append_error(t("console.error", message=message))
+        if show_error:
+            QMessageBox.warning(self, t("msg.save_project.title"), message)
+
+    def _write_files_with_elevation(
+        self,
+        files: list[tuple[Path, str]],
+        *,
+        remember_decline: bool = False,
+    ) -> bool:
+        """Пишет файлы проекта; при PermissionError предлагает запросить права
+        администратора и повторить запись через elevated-помощник."""
+        try:
+            for path, content in files:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                write_text_with_retry(path, content)
+            self._elevation_declined = False
+            return True
+        except PermissionError as error:
+            return self._request_elevated_write(
+                files, original_error=error, remember_decline=remember_decline
+            )
+        except OSError as error:
+            self._report_save_error(error)
+            return False
+
+    def _request_elevated_write(
+        self,
+        files: list[tuple[Path, str]],
+        *,
+        original_error: PermissionError,
+        remember_decline: bool = False,
+    ) -> bool:
+        """Спрашивает пользователя и запускает elevated-помощник записи."""
+        if remember_decline and self._elevation_declined:
+            self._report_save_error(original_error)
+            return False
+        answer = QMessageBox.question(
+            self,
+            t("msg.elevation.title"),
+            t("msg.elevation.question"),
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.Yes,
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            if remember_decline:
+                self._elevation_declined = True
+            self._report_save_error(original_error)
+            return False
+        root = self.project.path if self.project is not None else None
+        if root is None:
+            self._report_save_error(original_error)
+            return False
+        self._log_console(t("msg.elevation.requesting"))
+        try:
+            success, detail = run_elevated_write(files, root=root)
+        except Exception as error:
+            success, detail = False, str(error)
+        if success:
+            self._elevation_declined = False
+            self._log_console(t("msg.elevation.saved"))
+            return True
+        message = detail or t("msg.project_save_failed", error=original_error)
+        self.console_dock.append_error(t("console.error", message=message))
+        QMessageBox.warning(self, t("msg.elevation.title"), message)
+        return False
+
+    def _save_project_metadata(self, *, show_error: bool = True) -> bool:
+        """Сохраняет project.json, перехватывая ошибки записи.
+
+        Возвращает True при успехе. При PermissionError предлагает запросить
+        права администратора (для автоматических сохранений — один раз за
+        сессию, если пользователь отказался; явные сохранения спрашивают
+        всегда)."""
+        if self.project is None or self.project.path is None:
+            return False
+        files = [(self.project.path / METADATA_FILENAME, self.project.metadata_json())]
+        if not show_error:
+            try:
+                write_text_with_retry(files[0][0], files[0][1])
+                return True
+            except OSError as error:
+                self._report_save_error(error)
+                return False
+        return self._write_files_with_elevation(files, remember_decline=True)
+
+    def _load_monitor_size_silently(self, size: list[int] | None) -> None:
+        """Загружает размер монитора из проекта, не сохраняя project.json:
+        это восстановление состояния, а не действие пользователя."""
+        self._loading_project = True
+        try:
+            self.monitor_dock.load_monitor_size(size)
+        finally:
+            self._loading_project = False
+
     def _save_current_file(self) -> None:
         """Сохраняет на диск текущий файл и метаданные проекта (project.json) —
         иначе конфигурация входов/связей файла осталась бы только в памяти и
@@ -1628,7 +1979,11 @@ class MainWindow(QMainWindow):
             return
 
         if self.current_file_name in self._library_tabs:
-            libraries.write_library(self.current_file_name, self.editor_dock.editor.toPlainText())
+            try:
+                libraries.write_library(self.current_file_name, self.editor_dock.editor.toPlainText())
+            except OSError as error:
+                self._report_save_error(error)
+                return
             self._library_dirty.discard(self.current_file_name)
             self._update_tab_markers()
             self._update_window_title()
@@ -1641,9 +1996,14 @@ class MainWindow(QMainWindow):
         self.project.save_file(self.current_file_name, self.editor_dock.editor.toPlainText())
         if not self._ensure_project_path():
             return
-        self.project.write_file(self.current_file_name)
         self._sync_input_sources_to_project()
-        self.project.save()
+        files = [
+            (self.project.path / self.current_file_name, self.editor_dock.editor.toPlainText()),
+            (self.project.path / METADATA_FILENAME, self.project.metadata_json()),
+        ]
+        if not self._write_files_with_elevation(files):
+            return
+        self.project.dirty.discard(self.current_file_name)
         recent_projects.add_recent_project(self.project.path)
         self.project_tree_dock.refresh(self.project)
         self._update_tab_markers()
@@ -1661,8 +2021,14 @@ class MainWindow(QMainWindow):
         self._flush_current_buffer()
         if not self._ensure_project_path():
             return False
-        self.project.write_all_files()
-        self.project.save()
+        files = [
+            (self.project.path / name, content)
+            for name, content in self.project.files.items()
+        ]
+        files.append((self.project.path / METADATA_FILENAME, self.project.metadata_json()))
+        if not self._write_files_with_elevation(files):
+            return False
+        self.project.dirty.clear()
         recent_projects.add_recent_project(self.project.path)
         self.project_tree_dock.refresh(self.project)
         self._update_tab_markers()
@@ -1687,7 +2053,10 @@ class MainWindow(QMainWindow):
         self.current_file_name = self.project.save_file(name.strip(), self.editor_dock.editor.toPlainText())
         if not self._ensure_project_path():
             return
-        self.project.write_file(self.current_file_name)
+        files = [(self.project.path / self.current_file_name, self.editor_dock.editor.toPlainText())]
+        if not self._write_files_with_elevation(files):
+            return
+        self.project.dirty.discard(self.current_file_name)
         recent_projects.add_recent_project(self.project.path)
         self._library_tabs.discard(self.current_file_name)
         if self.current_file_name not in self._open_tabs:
@@ -1717,7 +2086,9 @@ class MainWindow(QMainWindow):
             return
 
         if self.project.path is not None:
-            self.project.write_file(filename)
+            files = [(self.project.path / filename, self.project.files[filename])]
+            if not self._write_files_with_elevation(files):
+                self.project.dirty.add(filename)
         self.project_tree_dock.refresh(self.project)
         self._open_file(filename)
 
@@ -1739,7 +2110,9 @@ class MainWindow(QMainWindow):
         self.project.save_file(target, minified)
         if not self._ensure_project_path():
             return
-        self.project.write_file(target)
+        files = [(self.project.path / target, minified)]
+        if not self._write_files_with_elevation(files):
+            self.project.dirty.add(target)
         recent_projects.add_recent_project(self.project.path)
         self.project_tree_dock.refresh(self.project)
         self._open_file(target)
@@ -1756,12 +2129,12 @@ class MainWindow(QMainWindow):
         self._sync_input_sources_to_project()
         try:
             self.project.remove_file(filename)
-        except ValueError as error:
+        except (ValueError, OSError) as error:
             QMessageBox.warning(self, t("msg.delete_file.title"), str(error))
             return
 
-        if self.project.path is not None:
-            self.project.save()  # метаданные могли измениться — вычищены ссылки на удалённый файл
+        # метаданные могли измениться — вычищены ссылки на удалённый файл
+        self._save_project_metadata()
         self.project_tree_dock.refresh(self.project)
         was_current = filename == self.current_file_name
         if filename in self._open_tabs:
@@ -1794,12 +2167,12 @@ class MainWindow(QMainWindow):
         self._sync_input_sources_to_project()
         try:
             real = self.project.rename_file(old_name, name.strip())
-        except ValueError as error:
+        except (ValueError, OSError) as error:
             QMessageBox.warning(self, t("msg.rename_file.title"), str(error))
             return
 
-        if self.project.path is not None:
-            self.project.save()  # ссылки на файл в broadcast/receive могли измениться
+        # ссылки на файл в broadcast/receive могли измениться
+        self._save_project_metadata()
         if old_name in self._open_tabs:
             self._open_tabs[self._open_tabs.index(old_name)] = real
         self._library_tabs.discard(old_name)  # это файл проекта, а не библиотека
@@ -1826,7 +2199,7 @@ class MainWindow(QMainWindow):
             if not self._ensure_project_path():
                 return
             created = self.project.add_folder(name.strip())
-        except ValueError as error:
+        except (ValueError, OSError) as error:
             QMessageBox.warning(self, t("msg.add_folder.title"), str(error))
             return
 
@@ -1845,12 +2218,11 @@ class MainWindow(QMainWindow):
         self._sync_input_sources_to_project()
         try:
             real = self.project.rename_folder(path, f"{path.rsplit('/', 1)[0]}/{name.strip()}" if "/" in path else name.strip())
-        except ValueError as error:
+        except (ValueError, OSError) as error:
             QMessageBox.warning(self, t("msg.rename_folder.title"), str(error))
             return
 
-        if self.project.path is not None:
-            self.project.save()
+        self._save_project_metadata()
         # вкладки и текущий файл, лежавшие в папке, переезжают с ней
         self._open_tabs = [real + tab[len(path):] if tab.startswith(f"{path}/") else tab
                            for tab in self._open_tabs]
@@ -1875,12 +2247,11 @@ class MainWindow(QMainWindow):
         self._sync_input_sources_to_project()
         try:
             removed = self.project.remove_folder(path)
-        except ValueError as error:
+        except (ValueError, OSError) as error:
             QMessageBox.warning(self, t("msg.delete_folder.title"), str(error))
             return
 
-        if self.project.path is not None:
-            self.project.save()
+        self._save_project_metadata()
         for filename in removed:
             if filename in self._open_tabs:
                 self._close_editor_tab(filename, prompt=False)
@@ -1978,8 +2349,8 @@ class MainWindow(QMainWindow):
         if self.project is None:
             return
         self.project.monitor_size = [width, height]
-        if self.project.path is not None:
-            self.project.save()
+        if self.project.path is not None and not self._loading_project:
+            self._save_project_metadata()
 
     # ---- палитра ColorPickerDock (общепроектная, не привязана к файлу) ----
     def _on_custom_palette_changed(self, colors: list) -> None:
@@ -1993,8 +2364,8 @@ class MainWindow(QMainWindow):
         if self.project is None:
             return
         self.project.custom_palette = list(colors)
-        if self.project.path is not None:
-            self.project.save()
+        if self.project.path is not None and not self._loading_project:
+            self._save_project_metadata()
 
     def _refresh_channel_values_ui(self) -> None:
         """Значения каналов в доках (числа/булевы, экран монитора) — только

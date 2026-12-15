@@ -154,10 +154,13 @@ class LineNumberArea(QWidget):
 
 class CodeEditor(QPlainTextEdit):
     """QPlainTextEdit с базовыми возможностями IDE: нумерация строк,
-    подсветка текущей строки, табуляция/авто-отступ пробелами и зум шрифта.
+    подсветка текущей строки, табуляция/авто-отступ табами и зум шрифта.
     """
 
+    # Ширина табуляции в «пробельных» единицах (таб-стоп и Backtab для
+    # строк, отступленных пробелами); сам Tab вставляет TAB_CHAR.
     TAB_WIDTH_SPACES = 4
+    TAB_CHAR = "\t"
     DEFAULT_FONT_SIZE = 11
     MIN_FONT_SIZE = 6
     MAX_FONT_SIZE = 48
@@ -684,7 +687,7 @@ class CodeEditor(QPlainTextEdit):
             self._apply_to_all_cursors(lambda c: c.insertText("\n"))
             return True
         if key == Qt.Key.Key_Tab and plain:
-            self._apply_to_all_cursors(lambda c: c.insertText(" " * self.TAB_WIDTH_SPACES))
+            self._apply_to_all_cursors(lambda c: c.insertText(self.TAB_CHAR))
             return True
 
         text = event.text()
@@ -775,7 +778,7 @@ class CodeEditor(QPlainTextEdit):
             text = b.text()
             if not text.strip():
                 continue
-            stripped = text.lstrip(" ")
+            stripped = text.lstrip(" \t")
             indent_len = len(text) - len(stripped)
             line_cursor = QTextCursor(b)
             if should_comment:
@@ -870,22 +873,29 @@ class CodeEditor(QPlainTextEdit):
         # обычную логику редактора (перенос строки, отступ, движение курсора).
         if self._completer.popup().isVisible():
             key = event.key()
-            if key in (
-                Qt.Key.Key_Up, Qt.Key.Key_Down,
-                Qt.Key.Key_PageUp, Qt.Key.Key_PageDown,
-                Qt.Key.Key_Home, Qt.Key.Key_End,
-            ):
-                self._completer.popup().keyPressEvent(event)
-                return
-            if key in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Tab):
-                index = self._completer.popup().currentIndex()
-                if index.isValid():
-                    self._insert_completion(index.data(Qt.ItemDataRole.EditRole))
+            shift = bool(event.modifiers() & Qt.KeyboardModifier.ShiftModifier)
+            if key in (Qt.Key.Key_Return, Qt.Key.Key_Enter) and shift:
+                # Shift+Enter — всегда перенос строки, даже при открытом
+                # попапе автодополнения: подсказка не применяется. Закрываем
+                # попап и проваливаемся в обычную обработку Enter ниже.
                 self._completer.popup().hide()
-                return
-            if key in (Qt.Key.Key_Escape, Qt.Key.Key_Backtab):
-                self._completer.popup().hide()
-                return
+            else:
+                if key in (
+                    Qt.Key.Key_Up, Qt.Key.Key_Down,
+                    Qt.Key.Key_PageUp, Qt.Key.Key_PageDown,
+                    Qt.Key.Key_Home, Qt.Key.Key_End,
+                ):
+                    self._completer.popup().keyPressEvent(event)
+                    return
+                if key in (Qt.Key.Key_Return, Qt.Key.Key_Enter, Qt.Key.Key_Tab):
+                    index = self._completer.popup().currentIndex()
+                    if index.isValid():
+                        self._insert_completion(index.data(Qt.ItemDataRole.EditRole))
+                    self._completer.popup().hide()
+                    return
+                if key in (Qt.Key.Key_Escape, Qt.Key.Key_Backtab):
+                    self._completer.popup().hide()
+                    return
 
         # Мультикурсор/блочное выделение активны — печатаемые символы и
         # Backspace/Delete/Enter/Tab применяются сразу ко всем курсорам, пока
@@ -920,7 +930,7 @@ class CodeEditor(QPlainTextEdit):
                 if self.textCursor().hasSelection():
                     self._indent_selection(unindent=False)
                 else:
-                    self.insertPlainText(" " * self.TAB_WIDTH_SPACES)
+                    self.insertPlainText(self.TAB_CHAR)
                 return
             if event.key() == Qt.Key.Key_Backtab:
                 self._indent_selection(unindent=True)
@@ -1361,22 +1371,29 @@ class CodeEditor(QPlainTextEdit):
             line_cursor = QTextCursor(block)
             if unindent:
                 line = block.text()
-                strip_count = 0
-                while strip_count < self.TAB_WIDTH_SPACES and strip_count < len(line) and line[strip_count] == " ":
-                    strip_count += 1
+                if line.startswith(self.TAB_CHAR):
+                    strip_count = 1
+                else:
+                    strip_count = 0
+                    while (
+                        strip_count < self.TAB_WIDTH_SPACES
+                        and strip_count < len(line)
+                        and line[strip_count] == " "
+                    ):
+                        strip_count += 1
                 if strip_count:
                     line_cursor.movePosition(QTextCursor.MoveOperation.StartOfBlock)
                     line_cursor.movePosition(QTextCursor.MoveOperation.Right, QTextCursor.MoveMode.KeepAnchor, strip_count)
                     line_cursor.removeSelectedText()
             else:
                 line_cursor.movePosition(QTextCursor.MoveOperation.StartOfBlock)
-                line_cursor.insertText(" " * self.TAB_WIDTH_SPACES)
+                line_cursor.insertText(self.TAB_CHAR)
             block = block.next()
         cursor.endEditBlock()
 
     def _insert_new_line_with_indent(self) -> None:
         current_line = self.textCursor().block().text()
-        indent = current_line[: len(current_line) - len(current_line.lstrip(" "))]
+        indent = current_line[: len(current_line) - len(current_line.lstrip(" \t"))]
         self.insertPlainText("\n" + indent)
 
     # ---- авто-закрытие скобок/кавычек ----
@@ -1482,12 +1499,12 @@ class CodeEditor(QPlainTextEdit):
             self._insert_new_line_with_indent()
             return
         line_text = cursor.block().text()
-        indent = line_text[: len(line_text) - len(line_text.lstrip(" "))]
+        indent = line_text[: len(line_text) - len(line_text.lstrip(" \t"))]
         if (FUNCTION_LINE_PATTERN.match(line_text)
                 and cursor.positionInBlock() >= len(line_text.rstrip())
                 and not self._function_already_closed()):
             cursor.beginEditBlock()
-            cursor.insertText("\n" + indent + " " * self.TAB_WIDTH_SPACES)
+            cursor.insertText("\n" + indent + self.TAB_CHAR)
             body_position = cursor.position()
             cursor.insertText("\n" + indent + "end")
             cursor.endEditBlock()
@@ -1499,14 +1516,14 @@ class CodeEditor(QPlainTextEdit):
     def _function_already_closed(self) -> bool:
         """True, если за объявлением функции уже идёт парный `end` — авто-end не нужен."""
         block = self.textCursor().block()
-        indent_len = len(block.text()) - len(block.text().lstrip(" "))
+        indent_len = len(block.text()) - len(block.text().lstrip(" \t"))
         blk = block.next()
         while blk.isValid():
             text = blk.text()
             if not text.strip():
                 blk = blk.next()
                 continue
-            if len(text) - len(text.lstrip(" ")) <= indent_len:
+            if len(text) - len(text.lstrip(" \t")) <= indent_len:
                 return bool(re.match(r"^\s*end\b", text))
             blk = blk.next()
         return False

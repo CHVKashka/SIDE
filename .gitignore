@@ -2,6 +2,7 @@ __pycache__/
 *.pyc
 .venv/
 config/settings.ini
+config/*.log
 .pytest_cache/
 build/
 dist/

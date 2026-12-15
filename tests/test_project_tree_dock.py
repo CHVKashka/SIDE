@@ -220,3 +220,285 @@ class TestContextMenu:
                             "folderRemoveRequested", "fileRenameRequested", "fileRemoveRequested",
                             "fileLibrarySettingsRequested", "fileActivated"):
             assert hasattr(ProjectTreeDock, signal_name), signal_name
+
+
+class TestBadgeVisibility:
+    """Бейдж каналов показывается только при наличии места; иначе его
+    индикаторы уходят в подсказку на названии."""
+
+    def _project_with_badges(self):
+        project = Project(name="Demo")
+        project.save_file("main.lua", "-- main\n")
+        project.save_file("sub/helper.lua", "-- helper\n")
+        project.broadcast["main.lua"] = BroadcastConfig("all", numbers=[1, 2], bools=[3])
+        project.receive["main.lua"] = ReceiveConfig(
+            sources=["sub/helper.lua"],
+            numbers={"sub/helper.lua": [4, 5]},
+            bools={"sub/helper.lua": [6]},
+        )
+        project.broadcast["sub/helper.lua"] = BroadcastConfig("all", numbers=[1], bools=[])
+        project.receive["sub/helper.lua"] = ReceiveConfig(
+            sources=["main.lua"],
+            numbers={"main.lua": [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]},
+            bools={},
+        )
+        return project
+
+    def test_badge_columns_hidden_and_roles_stored(self, dock):
+        project = self._project_with_badges()
+        dock.show_project(project)
+        assert dock.tree.isColumnHidden(1)
+        assert dock.tree.isColumnHidden(2)
+        main_item = _find(dock, "main.lua")
+        assert main_item.data(0, 0x0100 + 3) == 3  # приём
+        assert main_item.data(0, 0x0100 + 4) == 3  # отправка
+        # скрытые колонки данных остаются заполненными для совместимости
+        assert main_item.text(1) == "3" and main_item.text(2) == "3"
+
+    def test_badge_hidden_when_no_room_and_tooltip_on_name(self, dock, qapp):
+        project = self._project_with_badges()
+        dock.show_project(project)
+        dock.resize(120, 300)
+        dock.show()
+        qapp.processEvents()
+        main_item = _find(dock, "main.lua")
+        tooltip = main_item.toolTip(0)
+        assert "Каналов на приём: 3" in tooltip
+        assert "Каналов на отправку: 3" in tooltip
+        # при достаточной ширине бейдж помещается — подсказка снимается
+        dock.resize(700, 300)
+        qapp.processEvents()
+        assert main_item.toolTip(0) == ""
+
+    def test_badge_fit_is_per_row(self, dock, qapp):
+        from PyQt6.QtGui import QFontMetrics
+        from src.modules.project_tree_dock import (
+            BADGE_NAME_GAP,
+            BADGE_RIGHT_MARGIN,
+            NAME_TEXT_OFFSET,
+            TREE_INDENT,
+            _badge_fits,
+            _badge_width,
+        )
+
+        project = self._project_with_badges()
+        dock.show_project(project)
+        dock.resize(400, 300)
+        dock.show()
+        qapp.processEvents()
+        metrics = QFontMetrics(dock.tree.font())
+        main_text = metrics.horizontalAdvance("main.lua")
+        helper_text = metrics.horizontalAdvance("helper.lua")
+        main_badge = _badge_width(metrics, 3, 3)
+        helper_badge = _badge_width(metrics, 10, 1)
+        assert _badge_width(metrics, 0, 0) == 0
+        assert main_badge > _badge_width(metrics, 3, 0)
+        assert not _badge_fits(1000, 0, metrics, 0, 0)
+        assert not _badge_fits(0, main_text, metrics, 3, 3)
+        main_available = (
+            NAME_TEXT_OFFSET + main_text + BADGE_NAME_GAP + BADGE_RIGHT_MARGIN + main_badge
+        )
+        helper_available = (
+            NAME_TEXT_OFFSET + helper_text + BADGE_NAME_GAP + BADGE_RIGHT_MARGIN + helper_badge
+        )
+        assert _badge_fits(main_available, main_text, metrics, 3, 3)
+        assert not _badge_fits(main_available, helper_text, metrics, 10, 1)
+        assert _badge_fits(helper_available, helper_text, metrics, 10, 1)
+        # ширина вьюпорта, при которой main.lua ещё помещается, а helper.lua — уже нет
+        main_viewport = main_available + 2 * TREE_INDENT
+        helper_viewport = helper_available + 3 * TREE_INDENT
+        assert helper_viewport - main_viewport > 10
+        dock.tree.setFixedWidth((main_viewport + helper_viewport) // 2 + 2)
+        qapp.processEvents()
+        assert _find(dock, "main.lua").toolTip(0) == ""
+        helper_tooltip = _find(dock, "sub/helper.lua").toolTip(0)
+        assert "Каналов на приём: 10" in helper_tooltip
+        assert "Каналов на отправку: 1" in helper_tooltip
+
+    def test_badge_tooltip_text(self):
+        from src.modules.project_tree_dock import _badge_tooltip
+
+        both = _badge_tooltip(3, 5)
+        assert "Каналов на приём: 3" in both
+        assert "Каналов на отправку: 5" in both
+        assert both.count("\n") == 1
+        assert "Каналов на отправку" not in _badge_tooltip(3, 0)
+        assert "Каналов на приём" not in _badge_tooltip(0, 5)
+        assert _badge_tooltip(0, 0) == ""
+
+    def test_hidden_badge_arrow_icon(self):
+        from src.modules.project_tree_dock import (
+            HIDDEN_BADGE_ARROW_GAP,
+            HIDDEN_BADGE_ARROW_ICON,
+            HIDDEN_BADGE_ARROW_SIZE,
+        )
+
+        assert HIDDEN_BADGE_ARROW_SIZE <= 14
+        assert HIDDEN_BADGE_ARROW_GAP > 0
+        assert not HIDDEN_BADGE_ARROW_ICON().isNull()
+
+    def test_badge_hover_colors_and_row_alignment(self, dock):
+        from PyQt6.QtCore import QRect
+        from src.modules.project_tree_dock import (
+            BADGE_BACKGROUND,
+            BADGE_BACKGROUND_HOVER,
+            HIDDEN_BADGE_ARROW_ICON_HOVER,
+            _badge_rect,
+        )
+
+        def brightness(hex_color: str) -> int:
+            return sum(int(hex_color[i:i + 2], 16) for i in (1, 3, 5))
+
+        assert brightness(BADGE_BACKGROUND_HOVER) > brightness(BADGE_BACKGROUND)
+        assert not HIDDEN_BADGE_ARROW_ICON_HOVER().isNull()
+        row = QRect(0, 0, 200, 18)
+        badge = _badge_rect(row, 80)
+        assert badge.height() == 18
+        assert badge.top() >= row.top() and badge.bottom() <= row.bottom()
+        assert badge.right() <= row.right()
+        assert dock.tree.hasMouseTracking()
+        assert dock.tree.viewport().hasMouseTracking()
+
+
+class TestFileStatus:
+    ROLE = 0x0100 + 5
+
+    def test_default_status_is_idle(self, dock, project):
+        from src.modules.project_tree_dock import STATUS_IDLE
+
+        dock.show_project(project)
+        assert _find(dock, "main.lua").data(0, self.ROLE) == STATUS_IDLE
+
+    def test_set_file_status_updates_role_and_survives_refresh(self, dock, project):
+        from src.modules.project_tree_dock import STATUS_ERROR, STATUS_IDLE, STATUS_RUNNING
+
+        dock.show_project(project)
+        dock.set_file_status("main.lua", STATUS_RUNNING)
+        assert _find(dock, "main.lua").data(0, self.ROLE) == STATUS_RUNNING
+        dock.set_file_status("main.lua", STATUS_ERROR)
+        dock.refresh(project)
+        assert _find(dock, "main.lua").data(0, self.ROLE) == STATUS_ERROR
+        dock.set_file_status("main.lua", "bogus")
+        assert _find(dock, "main.lua").data(0, self.ROLE) == STATUS_IDLE
+
+    def test_set_file_statuses_replaces_all(self, dock, project):
+        from src.modules.project_tree_dock import STATUS_IDLE, STATUS_RUNNING
+
+        dock.show_project(project)
+        dock.set_file_statuses({"main.lua": STATUS_RUNNING, "z_root.lua": "bogus"})
+        assert _find(dock, "main.lua").data(0, self.ROLE) == STATUS_RUNNING
+        assert _find(dock, "z_root.lua").data(0, self.ROLE) == STATUS_IDLE
+        dock.set_file_statuses({})
+        assert _find(dock, "main.lua").data(0, self.ROLE) == STATUS_IDLE
+
+    def test_show_project_clears_previous_statuses(self, dock, project):
+        from src.modules.project_tree_dock import STATUS_IDLE, STATUS_RUNNING
+
+        dock.show_project(project)
+        dock.set_file_status("main.lua", STATUS_RUNNING)
+        dock.show_project(project)
+        assert _find(dock, "main.lua").data(0, self.ROLE) == STATUS_IDLE
+
+    def test_dot_badge_only_when_file_has_channels_or_is_active(self, dock):
+        from PyQt6.QtGui import QFontMetrics
+        from src.modules.project_tree_dock import (
+            STATUS_ERROR,
+            STATUS_IDLE,
+            STATUS_RUNNING,
+            _badge_width,
+        )
+
+        project = Project(name="Demo")
+        project.save_file("main.lua", "-- main\n")
+        dock.show_project(project)
+        metrics = QFontMetrics(dock.tree.font())
+        assert _badge_width(metrics, 0, 0, STATUS_IDLE) == 0
+        assert _badge_width(metrics, 0, 0, STATUS_RUNNING) > 0
+        assert _badge_width(metrics, 0, 0, STATUS_ERROR) > 0
+
+    def test_status_dot_colors(self):
+        from src.modules.project_tree_dock import (
+            STATUS_DOT_COLORS,
+            STATUS_ERROR,
+            STATUS_IDLE,
+            STATUS_RUNNING,
+        )
+
+        assert STATUS_DOT_COLORS[STATUS_IDLE] == "#8a8f99"
+        assert STATUS_DOT_COLORS[STATUS_RUNNING] == "#4caf50"
+        assert STATUS_DOT_COLORS[STATUS_ERROR] == "#e05252"
+
+    def test_hidden_badge_tooltip_mentions_status(self):
+        from src.modules.project_tree_dock import (
+            STATUS_ERROR,
+            STATUS_RUNNING,
+            _badge_tooltip,
+        )
+
+        assert "Файл запущен" in _badge_tooltip(0, 0, STATUS_RUNNING)
+        assert "Файл выпал в ошибку" in _badge_tooltip(0, 0, STATUS_ERROR)
+        assert _badge_tooltip(0, 0) == ""
+
+    def test_selected_badge_color_is_lighter_than_selection(self):
+        from PyQt6.QtGui import QColor
+        from src.modules.project_tree_dock import _selected_badge_color
+
+        selection = QColor("#3592c4")
+        selected = _selected_badge_color(selection)
+        assert selected.lightness() > selection.lightness()
+        assert selected.name() == "#3da8e1"
+
+    def test_paint_badge_uses_lighter_selection_color_when_selected(self, qapp):
+        from PyQt6.QtCore import QRect
+        from PyQt6.QtGui import QColor, QFont, QFontMetrics, QImage, QPainter
+        from src.modules.project_tree_dock import _paint_badge, _selected_badge_color
+
+        selection = QColor("#3592c4")
+        selected = _selected_badge_color(selection)
+        image = QImage(140, 30, QImage.Format.Format_ARGB32)
+        image.fill(QColor("#000000"))
+        painter = QPainter(image)
+        _paint_badge(
+            painter, QRect(0, 0, 120, 18), QFontMetrics(QFont()), 3, 2,
+            QColor("#ffffff"), selected=True, selected_color=selected,
+        )
+        painter.end()
+        pixel = image.pixelColor(4, 9)
+        assert pixel.name() == selected.name()
+        assert pixel.lightness() > selection.lightness()
+
+    def test_status_dot_is_left_of_indicators(self, dock):
+        from PyQt6.QtGui import QFontMetrics
+        from src.modules.project_tree_dock import (
+            STATUS_DOT_GAP,
+            STATUS_DOT_SIZE,
+            STATUS_IDLE,
+            _badge_width,
+        )
+
+        metrics = QFontMetrics(dock.tree.font())
+        badge = _badge_width(metrics, 3, 0, STATUS_IDLE)
+        without_dot = 2 * 7 + 16 + 8 + metrics.horizontalAdvance("3")
+        assert badge == without_dot + STATUS_DOT_SIZE + STATUS_DOT_GAP
+
+    @pytest.mark.parametrize("status", ["idle", "running", "error"])
+    def test_paint_badge_draws_status_dot_color(self, qapp, status):
+        from PyQt6.QtCore import QRect
+        from PyQt6.QtGui import QColor, QFont, QFontMetrics, QImage, QPainter
+        from src.modules.project_tree_dock import (
+            BADGE_PADDING,
+            STATUS_DOT_COLORS,
+            STATUS_DOT_SIZE,
+            _paint_badge,
+        )
+
+        image = QImage(140, 30, QImage.Format.Format_ARGB32)
+        image.fill(QColor("#000000"))
+        painter = QPainter(image)
+        _paint_badge(
+            painter, QRect(0, 0, 120, 18), QFontMetrics(QFont()), 3, 2,
+            QColor("#ffffff"), status=status,
+        )
+        painter.end()
+        dot_center = image.pixelColor(BADGE_PADDING + STATUS_DOT_SIZE // 2, 9)
+        assert dot_center.name() == STATUS_DOT_COLORS[status]

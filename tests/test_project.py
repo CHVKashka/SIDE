@@ -1,6 +1,7 @@
 """Проект как папка с lua-файлами + project.json."""
 
 import json
+from pathlib import Path
 
 import pytest
 from conftest import make_project_dir
@@ -493,3 +494,124 @@ class TestFolders:
         project.add_file("mem/x.lua", "-- x\n")
         assert project.remove_folder("mem") == ["mem/x.lua"]
         assert project.list_file_names() == ["main.lua"]
+
+
+class TestDiskErrorsLeaveModelUnchanged:
+    """Ошибка на диске (read-only/OneDrive) не должна оставлять модель
+    проекта в полуизменённом состоянии: сначала диск, потом память."""
+
+    @staticmethod
+    def _deny(*_args, **_kwargs):
+        raise PermissionError(13, "Permission denied", "locked")
+
+    def test_remove_file_disk_error_keeps_model(self, tmp_path, monkeypatch):
+        from pathlib import Path
+
+        project = Project.open(make_project_dir(tmp_path / "p", files={"a.lua": "1"}))
+        monkeypatch.setattr(Path, "unlink", self._deny)
+        with pytest.raises(PermissionError):
+            project.remove_file("a.lua")
+        assert "a.lua" in project.files
+        assert (tmp_path / "p" / "a.lua").exists()
+
+    def test_rename_file_disk_error_keeps_model(self, tmp_path, monkeypatch):
+        from pathlib import Path
+
+        project = Project.open(make_project_dir(tmp_path / "p", files={"a.lua": "1"}))
+        monkeypatch.setattr(Path, "rename", self._deny)
+        with pytest.raises(PermissionError):
+            project.rename_file("a.lua", "b")
+        assert "a.lua" in project.files and "b.lua" not in project.files
+        assert (tmp_path / "p" / "a.lua").exists()
+
+    def test_remove_folder_disk_error_keeps_model(self, tmp_path, monkeypatch):
+        import shutil
+
+        project = Project.new_unsaved("Demo")
+        project.path = tmp_path / "p"
+        project.add_file("gone/x.lua", "-- x\n")
+        project.write_file("gone/x.lua")
+        monkeypatch.setattr(shutil, "rmtree", self._deny)
+        with pytest.raises(PermissionError):
+            project.remove_folder("gone")
+        assert "gone/x.lua" in project.files
+        assert (tmp_path / "p" / "gone" / "x.lua").exists()
+
+
+class TestWriteRetries:
+    """Кратковременная блокировка файла (OneDrive/антивирус) снимается
+    повтором записи; постоянная ошибка прав доступа пробрасывается."""
+
+    def test_write_file_retries_transient_permission_error(self, tmp_path, monkeypatch):
+        import src.project.file_io as file_io_mod
+
+        project = Project(name="p", path=tmp_path, files={"a.lua": "new"})
+        original = Path.write_text
+        calls = []
+
+        def flaky(self, data, *args, **kwargs):
+            calls.append(self)
+            if len(calls) < 3:
+                raise PermissionError(13, "Permission denied", str(self))
+            return original(self, data, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "write_text", flaky)
+        monkeypatch.setattr(file_io_mod.time, "sleep", lambda _seconds: None)
+        project.write_file("a.lua")
+        assert len(calls) == 3
+        assert (tmp_path / "a.lua").read_text(encoding="utf-8") == "new"
+
+    def test_write_file_raises_after_retries(self, tmp_path, monkeypatch):
+        import src.project.file_io as file_io_mod
+        import src.project.project as project_mod
+
+        project = Project(name="p", path=tmp_path, files={"a.lua": "new"})
+        target = tmp_path / "a.lua"
+        calls = []
+
+        def always_deny(self, data, *args, **kwargs):
+            calls.append(self)
+            raise PermissionError(13, "Permission denied", str(self))
+
+        monkeypatch.setattr(Path, "write_text", always_deny)
+        monkeypatch.setattr(file_io_mod.time, "sleep", lambda _seconds: None)
+        with pytest.raises(PermissionError):
+            project.write_file("a.lua")
+        assert len([path for path in calls if path == target]) == project_mod.WRITE_RETRY_ATTEMPTS
+
+    def test_save_retries_transient_permission_error(self, tmp_path, monkeypatch):
+        import src.project.file_io as file_io_mod
+
+        project = Project(name="p", path=tmp_path, files={"a.lua": "1"})
+        original = Path.write_text
+        calls = []
+
+        def flaky(self, data, *args, **kwargs):
+            calls.append(self)
+            if len(calls) < 2:
+                raise PermissionError(13, "Permission denied", str(self))
+            return original(self, data, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "write_text", flaky)
+        monkeypatch.setattr(file_io_mod.time, "sleep", lambda _seconds: None)
+        project.save()
+        assert len(calls) == 2
+        assert (tmp_path / "project.json").exists()
+
+    def test_write_file_falls_back_to_temp_replace(self, tmp_path, monkeypatch):
+        import src.project.file_io as file_io_mod
+
+        project = Project(name="p", path=tmp_path, files={"a.lua": "new"})
+        target = tmp_path / "a.lua"
+        original = Path.write_text
+
+        def deny_target(self, data, *args, **kwargs):
+            if self == target:
+                raise PermissionError(13, "Permission denied", str(self))
+            return original(self, data, *args, **kwargs)
+
+        monkeypatch.setattr(Path, "write_text", deny_target)
+        monkeypatch.setattr(file_io_mod.time, "sleep", lambda _seconds: None)
+        project.write_file("a.lua")
+        assert target.read_text(encoding="utf-8") == "new"
+        assert not (tmp_path / ".a.lua.tmp").exists()

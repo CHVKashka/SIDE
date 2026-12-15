@@ -23,6 +23,9 @@ LABEL_COLOR = QColor("#9BB4C7")
 PLACEHOLDER_COLOR = QColor("#6C7086")
 ARROW_SIZE = 10
 BIDIRECTIONAL_OFFSET = 10
+# Запас сцены вокруг графа, чтобы его можно было перетаскивать ЛКМ
+# (ScrollHandDrag прокручивает view, только когда сцена больше вьюпорта).
+PAN_MARGIN = 1000
 
 
 class GraphView(QGraphicsView):
@@ -85,7 +88,10 @@ class ConnectionsDock(BaseDockWidget):
             self._draw_node(name, pos)
 
         bounds = self.scene.itemsBoundingRect()
-        self.scene.setSceneRect(bounds.adjusted(-30, -30, 30, 30))
+        self.scene.setSceneRect(
+            bounds.adjusted(-PAN_MARGIN, -PAN_MARGIN, PAN_MARGIN, PAN_MARGIN)
+        )
+        self.view.centerOn(bounds.center())
 
     @staticmethod
     def _pair_has_both_directions(connections: list, a: str, b: str) -> bool:

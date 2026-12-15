@@ -5,6 +5,14 @@ import traceback
 from datetime import datetime
 from pathlib import Path
 
+if "--elevated-write" in sys.argv:
+    # Elevated-помощник записи файлов (UAC): без Qt/GUI, только запись
+    # манифеста и выход. Проверка стоит до импорта PyQt6, чтобы не поднимать
+    # GUI-стек в административном процессе.
+    from src.tools.elevated_write import main as elevated_write_main
+
+    sys.exit(elevated_write_main(sys.argv))
+
 from PyQt6.QtGui import QIcon
 from PyQt6.QtWidgets import QApplication
 
@@ -75,6 +83,9 @@ def main() -> int:
     app.setStyleSheet(render_qss(load_active_theme()))
     window = MainWindow()
     window.show()
+    # Проверка обновлений на GitHub — после показа окна и из main(), а не из
+    # MainWindow.__init__: тесты создают окно напрямую и в сеть не ходят.
+    window.start_update_check()
     exit_code = app.exec()
 
     # Явно разрушаем окно и его дочерние виджеты до завершения интерпретатора.

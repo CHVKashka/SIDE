@@ -5,6 +5,7 @@ from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 
 from src.i18n import t
+from src.project.file_io import WRITE_RETRY_ATTEMPTS, write_text_with_retry
 
 METADATA_FILENAME = "project.json"
 
@@ -240,7 +241,7 @@ class Project:
         self.path.mkdir(parents=True, exist_ok=True)
         target = self.path / filename
         target.parent.mkdir(parents=True, exist_ok=True)  # вложенные папки: "sub/dir/x.lua"
-        target.write_text(self.files[filename], encoding="utf-8")
+        write_text_with_retry(target, self.files[filename])
         self.dirty.discard(filename)
 
     def write_all_files(self) -> None:
@@ -258,12 +259,14 @@ class Project:
         filename = self._normalize(filename)
         if filename not in self.files:
             raise ValueError(t("project.file_not_found", name=filename))
-        del self.files[filename]
-        self.dirty.discard(filename)
+        # Сначала диск, потом память: если файл занят/папка только для чтения,
+        # OSError не оставит модель проекта в полуизменённом состоянии.
         if self.path is not None:
             target = self.path / filename
             target.unlink(missing_ok=True)
             self._prune_empty_dirs(target.parent)
+        del self.files[filename]
+        self.dirty.discard(filename)
         self.inputs.pop(filename, None)
         self.output_names.pop(filename, None)
         self.touchscreen.pop(filename, None)
@@ -282,10 +285,8 @@ class Project:
         if new_name in self.files:
             raise ValueError(t("project.file_exists", name=new_name))
 
-        self.files[new_name] = self.files.pop(old_name)
-        if old_name in self.dirty:
-            self.dirty.discard(old_name)
-            self.dirty.add(new_name)
+        # Сначала диск, потом память: при ошибке переименования на диске
+        # модель проекта остаётся прежней (см. remove_file).
         if self.path is not None:
             old_path = self.path / old_name
             if old_path.exists():
@@ -293,6 +294,10 @@ class Project:
                 new_path.parent.mkdir(parents=True, exist_ok=True)
                 old_path.rename(new_path)
                 self._prune_empty_dirs(old_path.parent)
+        self.files[new_name] = self.files.pop(old_name)
+        if old_name in self.dirty:
+            self.dirty.discard(old_name)
+            self.dirty.add(new_name)
         if old_name in self.inputs:
             self.inputs[new_name] = self.inputs.pop(old_name)
         if old_name in self.output_names:
@@ -333,14 +338,8 @@ class Project:
                 if old_name in key:
                     key[new_name] = key.pop(old_name)
 
-    def save(self, path: Path | None = None) -> None:
-        """Сохраняет метаданные проекта (имя, конфигурация трансляции/приёма) в
-        `project.json` внутри папки проекта. Сами lua-файлы не трогает —
-        см. `write_file`/`write_all_files`."""
-        target = Path(path) if path is not None else self.path
-        if target is None:
-            raise ValueError(t("project.no_folder"))
-        target.mkdir(parents=True, exist_ok=True)
+    def metadata_json(self) -> str:
+        """JSON-содержимое `project.json` (без записи на диск)."""
         data = {
             "name": self.name,
             # Нетронутые (равные дефолту) записи не пишутся — иначе любой проект
@@ -357,7 +356,17 @@ class Project:
             "custom_palette": list(self.custom_palette),
             "monitor_size": list(self.monitor_size) if self.monitor_size else None,
         }
-        (target / METADATA_FILENAME).write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+        return json.dumps(data, ensure_ascii=False, indent=2)
+
+    def save(self, path: Path | None = None) -> None:
+        """Сохраняет метаданные проекта (имя, конфигурация трансляции/приёма) в
+        `project.json` внутри папки проекта. Сами lua-файлы не трогает —
+        см. `write_file`/`write_all_files`."""
+        target = Path(path) if path is not None else self.path
+        if target is None:
+            raise ValueError(t("project.no_folder"))
+        target.mkdir(parents=True, exist_ok=True)
+        write_text_with_retry(target / METADATA_FILENAME, self.metadata_json())
         self.path = target
 
     @staticmethod
@@ -466,6 +475,10 @@ class Project:
         files_inside = sorted(name for name in self.files if name.startswith(f"{path}/"))
         if not ((disk_dir is not None and disk_dir.is_dir()) or files_inside):
             raise ValueError(t("project.folder_not_found", name=path))
+        # Сначала диск, потом память: при ошибке удаления на диске модель
+        # проекта остаётся прежней (см. remove_file).
+        if disk_dir is not None and disk_dir.is_dir():
+            shutil.rmtree(disk_dir)
         for name in files_inside:
             del self.files[name]
             self.dirty.discard(name)
@@ -473,8 +486,6 @@ class Project:
             self.output_names.pop(name, None)
             self.touchscreen.pop(name, None)
             self._scrub_channel_routing_references(name)
-        if disk_dir is not None and disk_dir.is_dir():
-            shutil.rmtree(disk_dir)
         return files_inside
 
     @classmethod

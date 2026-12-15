@@ -70,6 +70,13 @@ class TestRenderQss:
         assert "\\" not in icon_url("close")  # прямые слэши — так понимают Qt-стили
         assert icon_url("close") in render_qss({})
 
+    def test_version_badge_and_update_button_colors(self):
+        qss = render_qss({})
+        assert "#versionBadge {" in qss
+        assert "#updateButton {" in qss
+        assert "background: #3C3F41;" in qss
+        assert "background: #4897FF;" in qss
+
 
 class TestNamedThemes:
     def test_empty_dir(self):

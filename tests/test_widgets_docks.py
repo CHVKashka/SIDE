@@ -330,3 +330,159 @@ class TestLogDock:
         dock.set_pause_color(QColor("#040506"))
         dock.append_error("x")
         assert self._color_at(dock, 0) == "#010203"
+
+    def test_terminal_tab_is_default(self, dock):
+        assert dock.tab_names() == ["Terminal"]
+        assert dock.tabs.count() == 1
+        assert dock.tabs.tabText(0) == "Terminal"
+
+    def test_script_tabs_are_added_and_persist(self, dock):
+        dock.ensure_tab("main.lua")
+        dock.ensure_tab("other.lua")
+        dock.ensure_tab("main.lua")
+        assert dock.tab_names() == ["Terminal", "main.lua", "other.lua"]
+        assert dock.tabs.count() == 3
+
+    def test_script_output_goes_to_its_tab(self, dock):
+        dock.append_message("system")
+        dock.append_message("hello", tab="main.lua")
+        dock.append_error("bad", tab="main.lua")
+        assert dock.tab_text("Terminal") == "system"
+        assert dock.tab_text("main.lua") == "hello\nbad"
+        assert dock.tab_text("other.lua") == ""
+
+    def test_per_tab_autoscroll_and_limit(self, dock):
+        dock.ensure_tab("main.lua")
+        dock.limit_spin.setValue(2)
+        for i in range(4):
+            dock.append_message(f"t{i}")
+        assert dock.tab_text("Terminal") == "t2\nt3"
+        dock.select_tab("main.lua")
+        assert dock.limit_spin.value() == 100
+        dock.limit_spin.setValue(3)
+        for i in range(5):
+            dock.append_message(f"m{i}", tab="main.lua")
+        assert dock.tab_text("main.lua") == "m2\nm3\nm4"
+        dock.select_tab("Terminal")
+        assert dock.limit_spin.value() == 2
+        assert dock.tab_text("Terminal") == "t2\nt3"
+
+    def test_per_tab_autoscroll_state(self, dock):
+        dock.ensure_tab("main.lua")
+        dock.autoscroll_button.setChecked(False)
+        dock.select_tab("main.lua")
+        assert dock.autoscroll_button.isChecked()
+        dock.autoscroll_button.setChecked(False)
+        dock.select_tab("Terminal")
+        assert not dock.autoscroll_button.isChecked()
+
+    def test_per_tab_search_state(self, dock):
+        dock.ensure_tab("main.lua")
+        dock.append_message("one two one")
+        dock.show_search()
+        dock.search_edit.setText("one")
+        assert len(dock._matches) == 2
+        dock.select_tab("main.lua")
+        assert dock.search_bar.isHidden()
+        assert dock.search_edit.text() == ""
+        dock.append_message("two two", tab="main.lua")
+        dock.show_search()
+        dock.search_edit.setText("two")
+        assert len(dock._matches) == 2
+        dock.select_tab("Terminal")
+        assert not dock.search_bar.isHidden()
+        assert dock.search_edit.text() == "one"
+        assert len(dock._matches) == 2
+        assert dock.search_count.text() == "1/2"
+
+    def test_clear_button_clears_active_tab_only(self, dock):
+        dock.ensure_tab("main.lua")
+        dock.append_message("terminal line")
+        dock.append_message("script line", tab="main.lua")
+        dock.clear_button.click()
+        assert dock.tab_text("Terminal") == ""
+        assert dock.tab_text("main.lua") == "script line"
+        dock.select_tab("main.lua")
+        dock.clear_button.click()
+        assert dock.tab_text("main.lua") == ""
+
+    def test_clear_resets_search_matches(self, dock):
+        dock.append_message("one two one")
+        dock.show_search()
+        dock.search_edit.setText("one")
+        assert len(dock._matches) == 2
+        dock.clear_button.click()
+        assert dock._matches == []
+        assert dock.search_count.text() == "0/0"
+
+
+class TestConnectionsDock:
+    def test_scene_rect_allows_panning_and_centers_graph(self, qapp):
+        from src.modules.connections_dock import PAN_MARGIN, ConnectionsDock
+
+        dock = ConnectionsDock()
+        dock.resize(500, 300)
+        dock.show()
+        dock.set_graph(["a.lua", "b.lua"], [])
+        qapp.processEvents()
+        bounds = dock.scene.itemsBoundingRect()
+        assert dock.scene.sceneRect().contains(bounds)
+        assert dock.scene.sceneRect().width() >= bounds.width() + 2 * PAN_MARGIN - 1
+        assert dock.view.horizontalScrollBar().maximum() > dock.view.horizontalScrollBar().minimum()
+        assert dock.view.verticalScrollBar().maximum() > dock.view.verticalScrollBar().minimum()
+        center = dock.view.mapToScene(dock.view.viewport().rect().center())
+        # После появления скроллбаров вьюпорт чуть сдвигается — допускаем
+        # небольшое расхождение, главное что граф остаётся в центре.
+        assert abs(center.x() - bounds.center().x()) < 10
+        assert abs(center.y() - bounds.center().y()) < 10
+
+    def test_lmb_drag_pans_graph(self, qapp):
+        from PyQt6.QtCore import QPoint, Qt
+        from PyQt6.QtTest import QTest
+        from src.modules.connections_dock import ConnectionsDock
+
+        dock = ConnectionsDock()
+        dock.resize(500, 300)
+        dock.show()
+        dock.set_graph(["a.lua", "b.lua"], [])
+        qapp.processEvents()
+        h = dock.view.horizontalScrollBar()
+        v = dock.view.verticalScrollBar()
+        before = (h.value(), v.value())
+        QTest.mousePress(
+            dock.view.viewport(), Qt.MouseButton.LeftButton,
+            Qt.KeyboardModifier.NoModifier, QPoint(100, 100),
+        )
+        QTest.mouseMove(dock.view.viewport(), QPoint(150, 130))
+        QTest.mouseRelease(
+            dock.view.viewport(), Qt.MouseButton.LeftButton,
+            Qt.KeyboardModifier.NoModifier, QPoint(150, 130),
+        )
+        qapp.processEvents()
+        assert (h.value(), v.value()) != before
+
+    def test_lmb_drag_on_node_pans_graph(self, qapp):
+        from PyQt6.QtCore import QPoint, Qt
+        from PyQt6.QtTest import QTest
+        from src.modules.connections_dock import ConnectionsDock
+
+        dock = ConnectionsDock()
+        dock.resize(500, 300)
+        dock.show()
+        dock.set_graph(["a.lua", "b.lua"], [])
+        qapp.processEvents()
+        h = dock.view.horizontalScrollBar()
+        v = dock.view.verticalScrollBar()
+        before = (h.value(), v.value())
+        node_pos = dock.view.mapFromScene(140, 0)
+        QTest.mousePress(
+            dock.view.viewport(), Qt.MouseButton.LeftButton,
+            Qt.KeyboardModifier.NoModifier, node_pos,
+        )
+        QTest.mouseMove(dock.view.viewport(), node_pos + QPoint(40, 20))
+        QTest.mouseRelease(
+            dock.view.viewport(), Qt.MouseButton.LeftButton,
+            Qt.KeyboardModifier.NoModifier, node_pos + QPoint(40, 20),
+        )
+        qapp.processEvents()
+        assert (h.value(), v.value()) != before

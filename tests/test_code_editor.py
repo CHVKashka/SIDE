@@ -60,6 +60,12 @@ class TestLineComment:
         press(editor, Qt.Key.Key_Slash, "/", Qt.KeyboardModifier.ControlModifier)
         assert lines(editor) == ["    -- local x = 1"]
 
+    def test_tab_indent_is_preserved(self, editor):
+        editor.setPlainText("\tlocal x = 1")
+        cursor_in(editor, 1)
+        press(editor, Qt.Key.Key_Slash, "/", Qt.KeyboardModifier.ControlModifier)
+        assert lines(editor) == ["\t-- local x = 1"]
+
     def test_selection_comments_whole_lines_and_skips_empty(self, editor):
         editor.setPlainText("a\n\nb")
         cursor_in(editor, block_position(editor, 0, 1), block_position(editor, 2, 1))
@@ -80,17 +86,17 @@ class TestLineComment:
 
 
 class TestIndent:
-    def test_tab_without_selection_inserts_spaces(self, editor):
+    def test_tab_without_selection_inserts_tab(self, editor):
         editor.setPlainText("x")
         cursor_in(editor, 0)
         press(editor, Qt.Key.Key_Tab, "\t")
-        assert editor.toPlainText() == " " * 4 + "x"
+        assert editor.toPlainText() == "\tx"
 
     def test_tab_indents_every_selected_line(self, editor):
         editor.setPlainText("a\nb")
         cursor_in(editor, 0, block_position(editor, 1, 1))
         press(editor, Qt.Key.Key_Tab, "\t")
-        assert lines(editor) == ["    a", "    b"]
+        assert lines(editor) == ["\ta", "\tb"]
 
     def test_backtab_removes_up_to_four_spaces(self, editor):
         editor.setPlainText("  a\nb")
@@ -98,11 +104,11 @@ class TestIndent:
         press(editor, Qt.Key.Key_Backtab)
         assert lines(editor) == ["a", "b"]
 
-    def test_backtab_keeps_non_space_indent(self, editor):
+    def test_backtab_removes_tab(self, editor):
         editor.setPlainText("\ta")
         cursor_in(editor, 0, 2)
         press(editor, Qt.Key.Key_Backtab)
-        assert lines(editor) == ["\ta"]
+        assert lines(editor) == ["a"]
 
 
 class TestMoveLine:
@@ -172,14 +178,14 @@ class TestEnter:
         editor.setPlainText("function foo()")
         cursor_in(editor, len("function foo()"))
         press(editor, Qt.Key.Key_Return, "\n")
-        assert lines(editor) == ["function foo()", "    ", "end"]
-        assert editor.textCursor().position() == block_position(editor, 1, 4)
+        assert lines(editor) == ["function foo()", "\t", "end"]
+        assert editor.textCursor().position() == block_position(editor, 1, 1)
 
     def test_indented_function_gets_extra_indent(self, editor):
         editor.setPlainText("  function foo()")
         cursor_in(editor, len("  function foo()"))
         press(editor, Qt.Key.Key_Return, "\n")
-        assert lines(editor) == ["  function foo()", "      ", "  end"]
+        assert lines(editor) == ["  function foo()", "  \t", "  end"]
 
     def test_no_auto_end_when_already_closed(self, editor):
         editor.setPlainText("function foo()\nend")
@@ -187,11 +193,42 @@ class TestEnter:
         press(editor, Qt.Key.Key_Return, "\n")
         assert lines(editor) == ["function foo()", "", "end"]  # свой `end` уже есть
 
+    def test_no_auto_end_when_already_closed_with_tabs(self, editor):
+        editor.setPlainText("\tfunction foo()\n\tend")
+        cursor_in(editor, len("\tfunction foo()"))
+        press(editor, Qt.Key.Key_Return, "\n")
+        assert lines(editor) == ["\tfunction foo()", "\t", "\tend"]
+
     def test_new_line_keeps_indent(self, editor):
         editor.setPlainText("    local x")
         cursor_in(editor, len("    local x"))
         press(editor, Qt.Key.Key_Return, "\n")
         assert lines(editor) == ["    local x", "    "]
+
+    def test_new_line_keeps_tab_indent(self, editor):
+        editor.setPlainText("\tlocal x")
+        cursor_in(editor, len("\tlocal x"))
+        press(editor, Qt.Key.Key_Return, "\n")
+        assert lines(editor) == ["\tlocal x", "\t"]
+
+    def test_shift_enter_inserts_newline_without_completion(self, editor):
+        editor.setPlainText("math.f")
+        cursor_in(editor, len("math.f"))
+        editor.show()
+        editor._update_completer(force=True)
+        assert editor._completer.popup().isVisible()
+        press(editor, Qt.Key.Key_Return, "\n", Qt.KeyboardModifier.ShiftModifier)
+        assert editor.toPlainText() == "math.f\n"
+        assert not editor._completer.popup().isVisible()
+
+    def test_enter_still_accepts_completion_when_popup_visible(self, editor):
+        editor.setPlainText("math.f")
+        cursor_in(editor, len("math.f"))
+        editor.show()
+        editor._update_completer(force=True)
+        assert editor._completer.popup().isVisible()
+        press(editor, Qt.Key.Key_Return, "\n")
+        assert editor.toPlainText() == "math.floor"
 
 
 class TestSearch:
@@ -285,6 +322,14 @@ class TestMultiCursor:
         press(editor, Qt.Key.Key_X, "x")
         assert lines(editor) == ["axb", "cxd"]
         assert editor._extra_cursors  # режим живёт
+
+    def test_tab_goes_to_all_cursors_as_tab_char(self, editor):
+        editor.setPlainText("ab\ncd")
+        editor._extra_cursors = [QTextCursor(editor.document())]
+        editor._extra_cursors[0].setPosition(1)
+        cursor_in(editor, block_position(editor, 1, 1))
+        press(editor, Qt.Key.Key_Tab, "\t")
+        assert lines(editor) == ["a\tb", "c\td"]
 
     def test_escape_leaves_multi_cursor_mode(self, editor):
         editor.setPlainText("ab")

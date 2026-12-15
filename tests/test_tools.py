@@ -170,3 +170,11 @@ class TestScriptWiring:
     def test_both_tools_write_to_the_same_layout_file(self):
         assert Path(build_world_layout.OUT_PATH) == Path(parse_layout_scan.OUT_PATH)
         assert Path(build_world_layout.OUT_PATH).name == "world_layout.json"
+
+
+class TestInstaller:
+    def test_requests_admin_once_and_launches_app_as_user(self):
+        repo_root = Path(__file__).resolve().parent.parent
+        text = (repo_root / "installer" / "StormworksIDE.iss").read_text(encoding="utf-8")
+        assert "PrivilegesRequired=admin" in text
+        assert "runasoriginaluser" in text

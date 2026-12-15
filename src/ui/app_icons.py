@@ -17,11 +17,13 @@ ICONS_DIR = Path(__file__).resolve().parent.parent / "icons"
 ICON_NAMES = (
     "add",
     "arrow_downward",
+    "arrow_forward_ios",
     "arrow_upward",
     "close",
     "compress",
     "delete",
     "description",
+    "download",
     "folder",
     "menu",
     "pause",
