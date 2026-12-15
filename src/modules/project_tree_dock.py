@@ -1,6 +1,6 @@
-from PyQt6.QtCore import Qt, pyqtSignal
-from PyQt6.QtGui import QIcon
-from PyQt6.QtWidgets import QMenu, QTreeWidget, QTreeWidgetItem, QHeaderView
+from PyQt6.QtCore import QSize, Qt, pyqtSignal
+from PyQt6.QtGui import QColor, QIcon, QPalette
+from PyQt6.QtWidgets import QHeaderView, QMenu, QStyle, QStyledItemDelegate, QTreeWidget, QTreeWidgetItem
 
 from src.i18n import t
 from src.ui.app_icons import app_icon, tinted_icon
@@ -12,11 +12,72 @@ from src.ui.widgets.base_dock_widget import BaseDockWidget
 _FOLDER_ROLE = Qt.ItemDataRole.UserRole + 1
 
 # Иконки дерева: файлы — «описание» (#dd40ff), папки и корень проекта —
-# «папка» (#44a6eb), бейджи каналов — стрелки (цвет темы по умолчанию).
+# «папка» (#44a6eb), бейджи каналов — стрелки приглушённого цвета темы.
 FILE_ICON = lambda: tinted_icon("description", "#dd40ff")
 FOLDER_ICON = lambda: tinted_icon("folder", "#44a6eb")
 SEND_ICON = lambda: tinted_icon("arrow_upward", "#c8cdd6")
 RECEIVE_ICON = lambda: tinted_icon("arrow_downward", "#c8cdd6")
+
+# Отступ уровня вложенности дерева (пиксели, задан пользователем).
+TREE_INDENT = 20
+# Минимальная ширина колонки названия — при сжатии дока название не
+# перекрывается бейджами, а док просто не ужимается дальше.
+NAME_COLUMN_MIN_WIDTH = 150
+# Зазор между иконкой и числом в бейджах каналов (пиксели, задан пользователем).
+BADGE_ICON_GAP = 8
+BADGE_ICON_SIZE = 16
+
+
+class _BadgeDelegate(QStyledItemDelegate):
+    """Рисует бейдж канала «иконка + число» с ФИКСИРОВАННЫМ зазором
+    (`BADGE_ICON_GAP`), выравнивая композицию по правому краю колонки.
+
+    Штатная отрисовка «иконка+текст» в ячейке не даёт управлять зазором
+    (24dp у Material-иконки добавляют внутренние поля), поэтому иконка и
+    число рисуются вручную. Сначала отрисовывается фон/выделение ячейки
+    средствами стиля, затем поверх — композиция бейджа. Пустое значение
+    (колонка без настройки) не рисуется вовсе."""
+
+    def __init__(self, icon: QIcon, parent=None):
+        super().__init__(parent)
+        self._icon = icon
+
+    def sizeHint(self, option, index) -> QSize:
+        """Ширина колонки по контенту: штатный хинт текста + зазор + иконка
+        (иконку рисует сам делегат, в штатный sizeHint она не входит)."""
+        base = super().sizeHint(option, index)
+        if not index.data(Qt.ItemDataRole.DisplayRole):
+            return base
+        return QSize(base.width() + BADGE_ICON_GAP + BADGE_ICON_SIZE, base.height())
+
+    def paint(self, painter, option, index) -> None:
+        text = index.data(Qt.ItemDataRole.DisplayRole)
+        # Фон/выделение рисует стиль даже для пустых бейджей.
+        option.widget.style().drawPrimitive(
+            QStyle.PrimitiveElement.PE_PanelItemViewItem, option, painter, option.widget
+        )
+        if not text:
+            return
+        painter.save()
+        painter.setFont(option.font)
+        selected = bool(option.state & QStyle.StateFlag.State_Selected)
+        painter.setPen(option.palette.color(
+            QPalette.ColorRole.HighlightedText if selected else QPalette.ColorRole.Text
+        ))
+        from PyQt6.QtGui import QFontMetrics
+
+        metrics = QFontMetrics(option.font)
+        text_width = metrics.horizontalAdvance(text)
+        icon_x = option.rect.right() - text_width - BADGE_ICON_GAP - BADGE_ICON_SIZE + 1
+        text_x = option.rect.right() - text_width + 1
+        baseline = option.rect.center().y() + (metrics.ascent() - metrics.descent()) // 2
+        painter.drawPixmap(
+            icon_x, option.rect.center().y() - BADGE_ICON_SIZE // 2,
+            self._icon.pixmap(BADGE_ICON_SIZE, BADGE_ICON_SIZE),
+        )
+        painter.drawText(text_x, baseline, text)
+        # restore, а не end(): painter принадлежит Qt и должен остаться активным
+        painter.restore()
 
 
 def send_channel_count(project, filename: str) -> int:
@@ -82,10 +143,24 @@ class ProjectTreeDock(BaseDockWidget):
         self.tree.setObjectName("ProjectTreeDock_tree")
         self.tree.setColumnCount(3)
         self.tree.setHeaderHidden(True)
-        # Колонка имени тянется; бейджи каналов — узкие колонки у правого края.
+        # Отступ уровня вложенности задан пользователем (20px).
+        self.tree.setIndentation(TREE_INDENT)
+        # Колонка имени тянется; бейджи каналов — узкие колонки, упакованные
+        # у ПРАВОГО края строки (stretch последней секции выключен, иначе
+        # колонка отправки разъезжается на всю ширину).
         self.tree.header().setSectionResizeMode(0, QHeaderView.ResizeMode.Stretch)
         self.tree.header().setSectionResizeMode(1, QHeaderView.ResizeMode.ResizeToContents)
         self.tree.header().setSectionResizeMode(2, QHeaderView.ResizeMode.ResizeToContents)
+        self.tree.header().setStretchLastSection(False)
+        # Название не может быть зажато до невидимости: глобальный минимум
+        # секции хедера залип бы и на бейджах (им нужен контентный размер),
+        # поэтому ширина дерева ограничена снизу — док не ужимается дальше,
+        # а название остаётся видимым при любой шире.
+        self.tree.setMinimumWidth(NAME_COLUMN_MIN_WIDTH + 220)
+        # Бейджи каналов рисует делегат: иконка и число с фиксированным
+        # зазором 8px, композиция выровнена по правому краю колонки.
+        self.tree.setItemDelegateForColumn(1, _BadgeDelegate(RECEIVE_ICON(), self.tree))
+        self.tree.setItemDelegateForColumn(2, _BadgeDelegate(SEND_ICON(), self.tree))
         self.tree.itemDoubleClicked.connect(self._on_item_double_clicked)
         self.tree.itemExpanded.connect(self._on_folder_expanded)
         self.tree.itemCollapsed.connect(self._on_folder_collapsed)
@@ -98,8 +173,10 @@ class ProjectTreeDock(BaseDockWidget):
         self.refresh(project)
         self.tree.expandAll()
         # expandAll() разворачивает программно и не эмитит itemExpanded —
-        # фиксируем состояние руками, чтобы первый refresh() не свернул всё.
+        # фиксируем состояние руками, чтобы первый refresh() не свернул всё
+        # ("" — корень проекта: его раскрытость отслеживается наравне с папками).
         self._expanded_folders |= set(self._folder_keys)
+        self._expanded_folders.add("")
 
     def show_no_project(self) -> None:
         self.tree.clear()
@@ -116,7 +193,14 @@ class ProjectTreeDock(BaseDockWidget):
         root.setIcon(0, FOLDER_ICON())
         root.setData(0, Qt.ItemDataRole.UserRole, None)
         root.setData(0, _FOLDER_ROLE, "")
+        # Раскрытость корня переживает refresh наравне с папками — иначе
+        # каждое обновление (например, смена бейджей каналов) сворачивало
+        # дерево до корневой папки. ВАЖНО: setExpanded вызывается ПОСЛЕ
+        # вставки элемента в дерево — флаг на ещё не вставленном корневом
+        # элементе при вставке сбрасывается (у папок ниже вызов уже стоит
+        # после addChild, поэтому они работали).
         self.tree.addTopLevelItem(root)
+        root.setExpanded("" in self._expanded_folders)
 
         folder_paths = set(project.list_folder_paths()) | {
             "/".join(filename.split("/")[:-1])
@@ -171,20 +255,18 @@ class ProjectTreeDock(BaseDockWidget):
         build(root, "")
 
     def _fill_channel_badges(self, item: QTreeWidgetItem, project, filename: str) -> None:
-        """Колонки 1/2: стрелка вниз + число (приём) и стрелка вверх + число
-        (отправка), выравнивание по правому краю. Ноль/нет настройки — пусто."""
+        """Колонки 1/2: число каналов приёма (стрелка вниз) и отправки
+        (стрелка вверх) — рисует делегат (_BadgeDelegate): иконка и число
+        с фиксированным зазором, по правому краю колонки. Ноль/нет настройки
+        — пустая колонка."""
         receive = receive_channel_count(project, filename)
         send = send_channel_count(project, filename)
         if receive:
-            item.setIcon(1, RECEIVE_ICON())
             item.setText(1, str(receive))
             item.setToolTip(1, t("project_tree.receive_tooltip", count=receive))
-            item.setTextAlignment(1, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
         if send:
-            item.setIcon(2, SEND_ICON())
             item.setText(2, str(send))
             item.setToolTip(2, t("project_tree.send_tooltip", count=send))
-            item.setTextAlignment(2, Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter)
 
     def _on_folder_expanded(self, item: QTreeWidgetItem) -> None:
         self._expanded_folders.add(item.data(0, _FOLDER_ROLE))

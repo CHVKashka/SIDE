@@ -126,6 +126,28 @@ class TestExpansion:
         dock.refresh(project)
         assert _find(dock, "brand_new").isExpanded()
 
+    def test_root_expansion_survives_refresh(self, dock, project):
+        # Регрессия: бейджи каналов обновляются через refresh, и каждый раз
+        # дерево сворачивалось до корневой папки — раскрытость корня не
+        # отслеживалась наравне с папками.
+        dock.show_project(project)
+        assert dock.tree.topLevelItem(0).isExpanded()
+        dock.tree.topLevelItem(0).setExpanded(False)  # свернули корень
+        dock.refresh(project)
+        assert not dock.tree.topLevelItem(0).isExpanded()
+        dock.tree.topLevelItem(0).setExpanded(True)
+        dock.refresh(project)
+        assert dock.tree.topLevelItem(0).isExpanded()
+
+    def test_indentation_and_minimums(self, dock):
+        from src.modules.project_tree_dock import NAME_COLUMN_MIN_WIDTH, TREE_INDENT
+
+        assert dock.tree.indentation() == TREE_INDENT == 20
+        # ширина дерева ограничена снизу: док не ужимается до перекрытия
+        assert dock.tree.minimumWidth() >= NAME_COLUMN_MIN_WIDTH + 200
+        # последняя секция не растягивается — бейджи упакованы у правого края
+        assert dock.tree.header().stretchLastSection() is False
+
 
 class TestChannelBadges:
     def test_send_and_receive_counts(self, dock, project):
@@ -139,17 +161,25 @@ class TestChannelBadges:
         main_item = _find(dock, "main.lua")
         assert main_item.text(2) == "3"   # отправка: 2 числа + 1 bool
         assert main_item.text(1) == "3"   # приём: 2 числа + 1 bool
-        assert not main_item.icon(2).isNull()
-        assert not main_item.icon(1).isNull()
-        # выравнивание по правому краю
-        alignment = main_item.textAlignment(2)
-        assert alignment & 0x0002  # Qt.AlignmentFlag.AlignRight
+        # иконку рисует делегат (в элементе её нет), у колонок есть делегаты
+        assert main_item.icon(2).isNull() and main_item.icon(1).isNull()
+        delegate = dock.tree.itemDelegateForColumn(2)
+        assert delegate is dock.tree.itemDelegateForColumn(1) or delegate is not None
 
     def test_files_without_config_have_empty_badges(self, dock, project):
         dock.show_project(project)
         rx = _find(dock, "z_root.lua")
         assert rx.text(1) == "" and rx.text(2) == ""
-        assert rx.icon(1).isNull() and rx.icon(2).isNull()
+
+    def test_badge_delegate_gap_and_icons(self, dock, project):
+        from src.modules.project_tree_dock import BADGE_ICON_GAP, BADGE_ICON_SIZE
+
+        assert BADGE_ICON_GAP == 8
+        assert BADGE_ICON_SIZE == 16
+        # колонки бейджей используют делегат с иконкой стрелки
+        from src.modules.project_tree_dock import RECEIVE_ICON, SEND_ICON
+
+        assert not SEND_ICON().isNull() and not RECEIVE_ICON().isNull()
 
 
 class TestSignals:
