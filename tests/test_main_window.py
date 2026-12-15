@@ -204,8 +204,14 @@ class TestExternalReload:
         main_window._scan_external_changes()
         assert "sub/added_outside.lua" in main_window.project.list_file_names()
         tree = main_window.project_tree_dock.tree
-        folders = [tree.topLevelItem(i) for i in range(tree.topLevelItemCount())]
-        sub = next(item for item in folders if item.data(0, 0x0100 + 1) == "sub")
+
+        def walk(item):
+            yield item
+            for index in range(item.childCount()):
+                yield from walk(item.child(index))
+
+        sub = next(item for item in walk(tree.invisibleRootItem())
+                   if item.data(0, 0x0100 + 1) == "sub")
         child_names = {sub.child(i).data(0, 0x0100) for i in range(sub.childCount())}
         assert child_names == {"sub/zzz.lua", "sub/added_outside.lua"}
 
@@ -282,3 +288,79 @@ class TestDockCloseRegression:
         dialog_stubs.question_answer = QMessageBox.StandardButton.Discard
         main_window.close()  # не падает и не зависает
         qapp.processEvents()
+
+
+class TestFolderHandlers:
+    """Папки в браузере проекта: добавление, переименование, удаление."""
+
+    def test_add_folder_creates_disk_dir(self, main_window, tmp_path, dialog_stubs, monkeypatch):
+        from PyQt6.QtWidgets import QInputDialog
+
+        path = make_project_dir(tmp_path / "proj")
+        main_window._open_project_path(path)
+        monkeypatch.setattr(
+            QInputDialog, "getText",
+            lambda *args, text="", **kwargs: ("lib/util", True),
+        )
+        main_window._add_folder_to_project()
+        assert (path / "lib" / "util").is_dir()
+        # папка видна в дереве (вкл. пустые — из list_folder_paths)
+        tree = main_window.project_tree_dock.tree
+        root = tree.topLevelItem(0)
+        rows = [root.child(i).text(0) for i in range(root.childCount())]
+        assert "lib" in rows
+
+    def test_rename_folder_moves_open_tabs(self, main_window, tmp_path, dialog_stubs, monkeypatch):
+        from PyQt6.QtWidgets import QInputDialog
+
+        path = tmp_path / "proj"
+        (path / "old").mkdir(parents=True)
+        (path / "old" / "x.lua").write_text("-- x\n", encoding="utf-8")
+        (path / "main.lua").write_text("function onTick() end\n", encoding="utf-8")
+        main_window._open_project_path(path)
+        main_window._open_file("old/x.lua")
+        assert "old/x.lua" in main_window._open_tabs
+
+        monkeypatch.setattr(
+            QInputDialog, "getText",
+            lambda *args, text="", **kwargs: ("new", True),
+        )
+        main_window._rename_folder_in_project("old")
+        assert "new/x.lua" in main_window._open_tabs
+        assert main_window.current_file_name == "new/x.lua"
+        assert main_window.editor_dock.editor.toPlainText() == "-- x\n"
+        assert "old/x.lua" not in main_window.project.list_file_names()
+
+    def test_remove_folder_closes_its_tabs(self, main_window, tmp_path, dialog_stubs):
+        from PyQt6.QtWidgets import QMessageBox
+
+        path = tmp_path / "proj"
+        (path / "gone").mkdir(parents=True)
+        (path / "gone" / "x.lua").write_text("-- x\n", encoding="utf-8")
+        (path / "main.lua").write_text("function onTick() end\n", encoding="utf-8")
+        main_window._open_project_path(path)
+        main_window._open_file("gone/x.lua")
+        dialog_stubs.question_answer = QMessageBox.StandardButton.Yes
+
+        main_window._remove_folder_from_project("gone")
+        assert "gone/x.lua" not in main_window.project.list_file_names()
+        assert "gone/x.lua" not in main_window._open_tabs
+        assert not (path / "gone").exists()
+
+
+class TestTabCloseButtonSide:
+    """Крестик закрытия вкладки редактора — ПОСЛЕ названия файла."""
+
+    def test_close_button_is_on_the_right_side(self):
+        from PyQt6.QtWidgets import QTabBar, QTabWidget
+
+        from src.ui.file_tabs import FileTabs
+
+        container = QTabWidget()
+        tabs = FileTabs()
+        container.setTabBar(tabs)
+        tabs.addTab("a.lua")
+        tabs.addTab("b.lua")
+        for index in range(tabs.count()):
+            assert tabs.tabButton(index, QTabBar.ButtonPosition.LeftSide) is None
+            assert tabs.tabButton(index, QTabBar.ButtonPosition.RightSide) is not None

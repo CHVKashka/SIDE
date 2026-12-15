@@ -11,6 +11,10 @@ class FileTabs(QTabBar):
     `fileCloseRequested` с именем файла; для крестика срабатывает и штатный
     `tabCloseRequested` с индексом). Тексты вкладок («имя •» у несохранённых)
     и сопоставление индексов обновляет MainWindow через `setTabText`/`tabData`.
+
+    Крестик располагается ПОСЛЕ названия вкладки: Fusion (стиль приложения)
+    ставит стандартную кнопку закрытия слева от текста — каждый добавленный
+    tab переносится в правую позицию (см. `tabInserted`).
     """
 
     fileCloseRequested = pyqtSignal(str)
@@ -28,6 +32,15 @@ class FileTabs(QTabBar):
         self.setExpanding(False)
         self.setElideMode(Qt.TextElideMode.ElideRight)
         self._library_files: set[str] = set()
+
+    def tabInserted(self, index: int) -> None:
+        """Qt создаёт кнопку закрытия при вставке вкладки (addTab/insertTab)
+        слева от текста (стиль Fusion) — переносим её направо, после названия."""
+        super().tabInserted(index)
+        button = self.tabButton(index, QTabBar.ButtonPosition.LeftSide)
+        if button is not None:
+            self.setTabButton(index, QTabBar.ButtonPosition.LeftSide, None)
+            self.setTabButton(index, QTabBar.ButtonPosition.RightSide, button)
 
     def set_library_files(self, filenames) -> None:
         """Имена файлов библиотек (эталонов) — их вкладки подсвечиваются

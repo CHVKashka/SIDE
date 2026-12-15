@@ -405,3 +405,91 @@ class TestNestedFolders:
         (folder / "empty_sub").mkdir()
         project = Project.open(folder)
         assert project.list_file_names() == ["main.lua"]
+
+
+class TestFolders:
+    """Папки проекта: создание (вкл. пустых), переименование, удаление."""
+
+    def test_add_folder_creates_on_disk(self, tmp_path):
+        project = Project.new_unsaved("Demo")
+        project.path = tmp_path / "p"
+        assert project.add_folder("lib/util") == "lib/util"
+        assert (tmp_path / "p" / "lib" / "util").is_dir()
+
+    def test_add_folder_rejects_duplicates_and_bad_names(self, tmp_path):
+        project = Project.new_unsaved("Demo")
+        project.path = tmp_path / "p"
+        project.add_folder("lib")
+        with pytest.raises(ValueError, match="lib"):
+            project.add_folder("lib")
+        for bad in ("", "  ", "../escape", "x/../y", "sub.lua"):
+            with pytest.raises(ValueError):
+                project.add_folder(bad)
+
+    def test_list_folder_paths_includes_empty_and_hidden_are_skipped(self, tmp_path):
+        project = Project.new_unsaved("Demo")
+        project.path = tmp_path / "p"
+        project.save_file("src/a.lua", "-- a\n")
+        project.write_file("src/a.lua")
+        (project.path / "empty").mkdir()
+        (project.path / ".hidden").mkdir()
+        assert project.list_folder_paths() == ["empty", "src"]
+
+    def test_list_folder_paths_without_disk(self):
+        project = Project.new_unsaved("Demo")
+        assert project.list_folder_paths() == []
+
+    def test_rename_folder_moves_disk_and_keys(self, tmp_path):
+        project = Project.new_unsaved("Demo")
+        project.path = tmp_path / "p"
+        project.add_file("old/x.lua", "-- x\n")
+        project.write_file("old/x.lua")
+        project.dirty.add("old/x.lua")
+        project.get_broadcast("old/x.lua").numbers = [1]
+        project.inputs["old/x.lua"] = InputsConfig(numbers=[{"channel": 1}])
+
+        assert project.rename_folder("old", "new") == "new"
+        assert (tmp_path / "p" / "new" / "x.lua").is_file()
+        assert not (tmp_path / "p" / "old").exists()
+        assert project.list_file_names() == ["main.lua", "new/x.lua"]
+        assert project.dirty == {"new/x.lua"}
+        assert project.broadcast["new/x.lua"].numbers == [1]
+        assert project.inputs["new/x.lua"].numbers == [{"channel": 1}]
+
+    def test_rename_folder_remaps_routing_references(self, tmp_path):
+        project = Project.new_unsaved("Demo")
+        project.path = tmp_path / "p"
+        project.add_file("src/a.lua")
+        project.get_broadcast("main.lua").targets = ["src/a.lua"]
+        project.receive["main.lua"] = ReceiveConfig(
+            sources=["src/a.lua"], numbers={"src/a.lua": [1]}
+        )
+        project.rename_folder("src", "moved")
+        assert project.broadcast["main.lua"].targets == ["moved/a.lua"]
+        assert project.receive["main.lua"].sources == ["moved/a.lua"]
+        assert project.receive["main.lua"].numbers == {"moved/a.lua": [1]}
+
+    def test_remove_folder_deletes_disk_and_model(self, tmp_path):
+        project = Project.new_unsaved("Demo")  # уже содержит main.lua
+        project.path = tmp_path / "p"
+        project.add_file("gone/x.lua", "-- x\n")
+        project.write_file("gone/x.lua")
+        project.broadcast["main.lua"] = BroadcastConfig(["gone/x.lua"])
+
+        removed = project.remove_folder("gone")
+        assert removed == ["gone/x.lua"]
+        assert project.list_file_names() == ["main.lua"]
+        assert not (tmp_path / "p" / "gone").exists()
+        # ссылка на удалённый файл в чужих настройках вычищена
+        assert project.broadcast["main.lua"].targets == []
+
+    def test_remove_missing_folder_raises(self):
+        project = Project.new_unsaved("Demo")
+        with pytest.raises(ValueError, match="ghost"):
+            project.remove_folder("ghost")
+
+    def test_remove_folder_of_unsaved_project_removes_from_memory(self):
+        project = Project.new_unsaved("Demo")
+        project.add_file("mem/x.lua", "-- x\n")
+        assert project.remove_folder("mem") == ["mem/x.lua"]
+        assert project.list_file_names() == ["main.lua"]

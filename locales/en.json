@@ -544,5 +544,22 @@
   "window.close": "Close",
   "window.maximize": "Maximize",
   "window.minimize": "Minimize",
-  "window.restore": "Restore"
+  "window.restore": "Restore",
+  "project_tree.add_lua": "Lua file",
+  "project_tree.add_folder": "Folder",
+  "project_tree.receive_tooltip": "Channels receiving: {count}",
+  "project_tree.send_tooltip": "Channels sending: {count}",
+  "msg.add_folder.title": "New folder",
+  "msg.add_folder.prompt": "Folder name (nested allowed: lib/util):",
+  "msg.folder_created": "Folder \"{name}\" created.",
+  "msg.rename_folder.title": "Rename folder",
+  "msg.rename_folder.prompt": "New folder name:",
+  "msg.folder_renamed": "Folder \"{old}\" renamed to \"{new}\".",
+  "msg.delete_folder.title": "Delete folder",
+  "msg.delete_folder.question": "Delete folder \"{name}\" with all nested files?",
+  "msg.folder_removed": "Folder \"{name}\" deleted ({count} files).",
+  "project.folder_empty": "Folder name cannot be empty.",
+  "project.folder_exists": "Folder \"{name}\" already exists.",
+  "project.folder_invalid": "\"{name}\" is not a valid folder name.",
+  "project.folder_not_found": "Folder \"{name}\" not found."
 }

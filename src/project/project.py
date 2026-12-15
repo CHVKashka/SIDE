@@ -1,4 +1,6 @@
 import json
+import os
+import shutil
 from dataclasses import asdict, dataclass, field, fields
 from pathlib import Path
 
@@ -383,6 +385,97 @@ class Project:
             except OSError:
                 break
             current = current.parent
+
+    # ---- папки проекта (браузер показывает и пустые) ----
+
+    @staticmethod
+    def _normalize_folder(path: str) -> str:
+        """Путь папки внутри проекта: обратные слэши -> прямые, без начальных/
+        конечных слэшей. В отличие от `_normalize` суффикс .lua не добавляется;
+        пустое имя и путь с `..` отвергаются вызывающим кодом через ValueError."""
+        normalized = path.strip().replace("\\", "/").strip("/")
+        if not normalized:
+            raise ValueError(t("project.folder_empty"))
+        if normalized == ".." or normalized.startswith("../") or "/../" in normalized or normalized.endswith("/.."):
+            raise ValueError(t("project.folder_invalid", name=normalized))
+        if normalized.lower().endswith(".lua"):
+            raise ValueError(t("project.folder_invalid", name=normalized))
+        return normalized
+
+    def list_folder_paths(self) -> list[str]:
+        """Все папки проекта (включая пустые) как относительные пути с `/`.
+        Читает диск: словарь `files` про пустые папки знать не может. Для ещё
+        не сохранённого проекта (`path is None`) папок нет."""
+        if self.path is None or not self.path.is_dir():
+            return []
+        result: set[str] = set()
+        for current, dirnames, _files in os.walk(self.path):
+            dirnames[:] = [name for name in dirnames if not name.startswith(".")]
+            for name in dirnames:
+                relative = (Path(current) / name).relative_to(self.path)
+                result.add(relative.as_posix())
+        return sorted(result)
+
+    def add_folder(self, path: str) -> str:
+        """Создаёт папку внутри проекта (включая недостающих родителей).
+        Возвращает нормализованное имя. Ошибка, если папка/файл с таким
+        именем уже существует."""
+        path = self._normalize_folder(path)
+        if path in self.files or path in self.list_folder_paths():
+            raise ValueError(t("project.folder_exists", name=path))
+        if self.path is not None:
+            (self.path / path).mkdir(parents=True, exist_ok=False)
+        return path
+
+    def rename_folder(self, old: str, new: str) -> str:
+        """Переименовывает папку: переносит каталог на диске, ключи файлов
+        `старое/x.lua` -> `новое/x.lua` во всех настройках и `dirty`."""
+        old = self._normalize_folder(old)
+        new = self._normalize_folder(new)
+        if old == new:
+            return new
+        disk_dir = self.path / old if self.path is not None else None
+        folder_known = disk_dir is not None and disk_dir.is_dir()
+        files_inside = [name for name in self.files if name.startswith(f"{old}/")]
+        if not folder_known and not files_inside:
+            raise ValueError(t("project.folder_not_found", name=old))
+        if self.path is not None and (self.path / new).exists():
+            raise ValueError(t("project.folder_exists", name=new))
+        if self.path is not None and any(name == new or name.startswith(f"{new}/") for name in self.files):
+            raise ValueError(t("project.folder_exists", name=new))
+
+        if folder_known:
+            disk_dir.rename(self.path / new)
+        for name in files_inside:
+            self.files[f"{new}/{name[len(old) + 1:]}"] = self.files.pop(name)
+            if name in self.dirty:
+                self.dirty.discard(name)
+                self.dirty.add(f"{new}/{name[len(old) + 1:]}")
+            for registry in (self.inputs, self.output_names, self.touchscreen):
+                if name in registry:
+                    registry[f"{new}/{name[len(old) + 1:]}"] = registry.pop(name)
+            self._rename_channel_routing_references(name, f"{new}/{name[len(old) + 1:]}")
+        return new
+
+    def remove_folder(self, path: str) -> list[str]:
+        """Удаляет папку со всем содержимым: из модели (файлы + настройки,
+        вычистка ссылок трансляции/приёма) и с диска. Возвращает имена
+        удалённых файлов — вызывающий код закрывает их вкладки."""
+        path = self._normalize_folder(path)
+        disk_dir = self.path / path if self.path is not None else None
+        files_inside = sorted(name for name in self.files if name.startswith(f"{path}/"))
+        if not ((disk_dir is not None and disk_dir.is_dir()) or files_inside):
+            raise ValueError(t("project.folder_not_found", name=path))
+        for name in files_inside:
+            del self.files[name]
+            self.dirty.discard(name)
+            self.inputs.pop(name, None)
+            self.output_names.pop(name, None)
+            self.touchscreen.pop(name, None)
+            self._scrub_channel_routing_references(name)
+        if disk_dir is not None and disk_dir.is_dir():
+            shutil.rmtree(disk_dir)
+        return files_inside
 
     @classmethod
     def create(cls, path: Path, name: str) -> "Project":

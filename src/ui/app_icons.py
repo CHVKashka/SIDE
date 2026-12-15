@@ -2,20 +2,27 @@
 
 Иконки Material Symbols (заливка `#e3e3e3`), подключаются в кнопки/действия
 через `QIcon`, в QSS — через `icon_url` (например, для крестиков вкладок).
+Для раскраски в произвольный цвет — `tinted_icon` (иконки дерева проекта:
+файлы/папки/стрелки каналов).
 """
 
 from pathlib import Path
 
-from PyQt6.QtGui import QIcon
+from PyQt6.QtCore import Qt
+from PyQt6.QtGui import QColor, QIcon, QPainter, QPixmap
 
 ICONS_DIR = Path(__file__).resolve().parent.parent / "icons"
 
 # Имена файлов единого формата Material Symbols.
 ICON_NAMES = (
     "add",
+    "arrow_downward",
+    "arrow_upward",
     "close",
     "compress",
     "delete",
+    "description",
+    "folder",
     "menu",
     "pause",
     "play_arrow",
@@ -34,6 +41,34 @@ def icon_path(name: str) -> Path:
 
 def app_icon(name: str) -> QIcon:
     return QIcon(str(icon_path(name)))
+
+
+_TINT_CACHE: dict[tuple[str, str], QIcon] = {}
+
+
+def tinted_icon(name: str, hex_color: str) -> QIcon:
+    """Иконка Material Symbols, перекрашенная в `hex_color`.
+
+    SVG одноцветный (заливка #e3e3e3): рисуем пиксельную копию и заливаем
+    её цветом в режиме SourceIn — цвет остаётся только там, где были
+    непрозрачные пиксели исходника. Результат кэшируется: иконки дерева
+    перерисовываются на каждый refresh, а на каждый тик симуляции."""
+    cache_key = (name, hex_color)
+    cached = _TINT_CACHE.get(cache_key)
+    if cached is not None:
+        return cached
+
+    source = QPixmap(str(icon_path(name)))
+    result = QPixmap(source.size())
+    result.fill(Qt.GlobalColor.transparent)
+    painter = QPainter(result)
+    painter.drawPixmap(0, 0, source)
+    painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_SourceIn)
+    painter.fillRect(result.rect(), QColor(hex_color))
+    painter.end()
+    icon = QIcon(result)
+    _TINT_CACHE[cache_key] = icon
+    return icon
 
 
 def icon_url(name: str) -> str:

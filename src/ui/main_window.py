@@ -1811,6 +1811,84 @@ class MainWindow(QMainWindow):
         self._refresh_routing_ui()
         self._log_console(t("msg.file_renamed", old=old_name, new=real))
 
+    # ---- папки в браузере проекта ----
+    def _add_folder_to_project(self, folder: str = "") -> None:
+        if self.project is None:
+            QMessageBox.information(self, t("msg.add_folder.title"), t("msg.add_file.no_project"))
+            return
+
+        prefix = f"{folder.strip('/')}/" if folder else ""
+        name, ok = QInputDialog.getText(self, t("msg.add_folder.title"), t("msg.add_folder.prompt"), text=prefix)
+        if not ok or not name.strip():
+            return
+
+        try:
+            if not self._ensure_project_path():
+                return
+            created = self.project.add_folder(name.strip())
+        except ValueError as error:
+            QMessageBox.warning(self, t("msg.add_folder.title"), str(error))
+            return
+
+        self.project_tree_dock.refresh(self.project)
+        self._log_console(t("msg.folder_created", name=created))
+
+    def _rename_folder_in_project(self, path: str) -> None:
+        if self.project is None:
+            return
+        name, ok = QInputDialog.getText(
+            self, t("msg.rename_folder.title"), t("msg.rename_folder.prompt"),
+            text=path.rsplit("/", 1)[-1],
+        )
+        if not ok or not name.strip():
+            return
+        self._sync_input_sources_to_project()
+        try:
+            real = self.project.rename_folder(path, f"{path.rsplit('/', 1)[0]}/{name.strip()}" if "/" in path else name.strip())
+        except ValueError as error:
+            QMessageBox.warning(self, t("msg.rename_folder.title"), str(error))
+            return
+
+        if self.project.path is not None:
+            self.project.save()
+        # вкладки и текущий файл, лежавшие в папке, переезжают с ней
+        self._open_tabs = [real + tab[len(path):] if tab.startswith(f"{path}/") else tab
+                           for tab in self._open_tabs]
+        if self.current_file_name is not None and self.current_file_name.startswith(f"{path}/"):
+            self.current_file_name = real + self.current_file_name[len(path):]
+        self.project_tree_dock.refresh(self.project)
+        self._sync_tabs()
+        self._update_tab_markers()
+        self._update_window_title()
+        self._refresh_routing_ui()
+        self._log_console(t("msg.folder_renamed", old=path, new=real))
+
+    def _remove_folder_from_project(self, path: str) -> None:
+        if self.project is None:
+            return
+        answer = QMessageBox.question(
+            self, t("msg.delete_folder.title"), t("msg.delete_folder.question", name=path)
+        )
+        if answer != QMessageBox.StandardButton.Yes:
+            return
+
+        self._sync_input_sources_to_project()
+        try:
+            removed = self.project.remove_folder(path)
+        except ValueError as error:
+            QMessageBox.warning(self, t("msg.delete_folder.title"), str(error))
+            return
+
+        if self.project.path is not None:
+            self.project.save()
+        for filename in removed:
+            if filename in self._open_tabs:
+                self._close_editor_tab(filename, prompt=False)
+        self.project_tree_dock.refresh(self.project)
+        self._sync_tabs()
+        self._refresh_routing_ui()
+        self._log_console(t("msg.folder_removed", name=path, count=len(removed)))
+
     def _update_window_title(self) -> None:
         if self.project is None:
             title = "SIDE"
@@ -2038,14 +2116,15 @@ class MainWindow(QMainWindow):
     def _mark_project_file_dirty(self) -> None:
         """Помечает текущий файл проекта «не сохранён» — после вставки или
         удаления блока библиотеки (правка не идёт через textChanged, поэтому
-        помечаем сами)."""
+        помечаем сами). Обновляет и дерево: вызывается всеми мутациями
+        маршрутизации каналов, а бейджи «стрелка + число» в дереве считаются
+        из этих настроек при каждом refresh."""
         if self.project is None or self.current_file_name is None:
             return
         if self.current_file_name in self._library_tabs:
             return
-        if self.current_file_name not in self.project.dirty:
-            self.project.dirty.add(self.current_file_name)
-            self.project_tree_dock.refresh(self.project)
+        self.project.dirty.add(self.current_file_name)
+        self.project_tree_dock.refresh(self.project)
         self._update_tab_markers()
 
     def _on_input_sources_edited(self) -> None:
@@ -2362,10 +2441,13 @@ class MainWindow(QMainWindow):
         project_tree_dock = ProjectTreeDock(self)
         self.project_tree_dock = project_tree_dock
         project_tree_dock.fileActivated.connect(self._open_file)
-        project_tree_dock.fileAddRequested.connect(self._add_file_to_project)
+        project_tree_dock.luaAddRequested.connect(self._add_file_to_project)
+        project_tree_dock.folderAddRequested.connect(self._add_folder_to_project)
         project_tree_dock.fileLibrarySettingsRequested.connect(self._on_file_library_settings_requested)
         project_tree_dock.fileRenameRequested.connect(self._rename_file_in_project)
         project_tree_dock.fileRemoveRequested.connect(self._remove_file_from_project)
+        project_tree_dock.folderRenameRequested.connect(self._rename_folder_in_project)
+        project_tree_dock.folderRemoveRequested.connect(self._remove_folder_from_project)
 
         libraries_dock = LibrariesDock(self)
         self.libraries_dock = libraries_dock
