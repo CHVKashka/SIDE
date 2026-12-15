@@ -140,11 +140,12 @@ class TestExpansion:
         assert dock.tree.topLevelItem(0).isExpanded()
 
     def test_indentation_and_minimums(self, dock):
-        from src.modules.project_tree_dock import NAME_COLUMN_MIN_WIDTH, TREE_INDENT
+        from src.modules.project_tree_dock import TREE_INDENT, TREE_MIN_WIDTH
 
         assert dock.tree.indentation() == TREE_INDENT == 20
-        # ширина дерева ограничена снизу: док не ужимается до перекрытия
-        assert dock.tree.minimumWidth() >= NAME_COLUMN_MIN_WIDTH + 200
+        # минимальная ширина мала: при полном сжатии бейджи подходят к
+        # названию вплотную (задано пользователем)
+        assert dock.tree.minimumWidth() == TREE_MIN_WIDTH == 150
         # последняя секция не растягивается — бейджи упакованы у правого края
         assert dock.tree.header().stretchLastSection() is False
 
