@@ -179,6 +179,14 @@ class TestAppVersion:
     def test_default_current_version_is_used(self):
         assert check_for_update.__defaults__[0] == APP_VERSION
 
+    def test_update_repository_points_to_public_release_repo(self):
+        from src.version import GITHUB_REPOSITORY, GITHUB_URL
+
+        assert GITHUB_REPOSITORY == "CHVKashka/SIDE"
+        assert GITHUB_URL == "https://github.com/CHVKashka/SIDE"
+        assert updater.RELEASE_API_URL == "https://api.github.com/repos/CHVKashka/SIDE/releases/latest"
+        assert updater.RELEASES_PAGE_URL == "https://github.com/CHVKashka/SIDE/releases/latest"
+
     def test_main_starts_update_check_after_showing_window(self):
         repo_root = Path(__file__).resolve().parent.parent
         source = (repo_root / "main.py").read_text(encoding="utf-8")

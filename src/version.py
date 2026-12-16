@@ -5,8 +5,8 @@
 `installer/StormworksIDE.iss` (совпадение проверяется тестом).
 """
 
-APP_VERSION = "1.1.0"
+APP_VERSION = "1.1.1"
 
 # Репозиторий, откуда программа проверяет и скачивает обновления.
-GITHUB_REPOSITORY = "CHVKashka/StormworksIDE"
+GITHUB_REPOSITORY = "CHVKashka/SIDE"
 GITHUB_URL = f"https://github.com/{GITHUB_REPOSITORY}"
