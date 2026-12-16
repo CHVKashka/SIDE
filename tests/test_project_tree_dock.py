@@ -2,7 +2,9 @@
 каналов, контекстное меню."""
 
 import pytest
+from PyQt6.QtCore import QPoint, QPointF, Qt
 
+from src.i18n import t
 from src.modules.project_tree_dock import ProjectTreeDock
 from src.project.project import BroadcastConfig, Project, ReceiveConfig
 
@@ -502,3 +504,545 @@ class TestFileStatus:
         painter.end()
         dot_center = image.pixelColor(BADGE_PADDING + STATUS_DOT_SIZE // 2, 9)
         assert dot_center.name() == STATUS_DOT_COLORS[status]
+
+
+def _library_root(dock: ProjectTreeDock):
+    """Верхнеуровневый узел «Библиотеки» (второй после корня проекта)."""
+    assert dock.tree.topLevelItemCount() == 2
+    return dock.tree.topLevelItem(1)
+
+
+def _library_items(dock: ProjectTreeDock) -> dict[str, object]:
+    root = _library_root(dock)
+    return {root.child(i).text(0): root.child(i) for i in range(root.childCount())}
+
+
+def _capture_signals(dock: ProjectTreeDock, *names: str) -> dict[str, list[tuple]]:
+    """Подключает сборщики аргументов к сигналам дока."""
+    captured: dict[str, list[tuple]] = {name: [] for name in names}
+    for name in names:
+        getattr(dock, name).connect(
+            lambda *args, _name=name: captured[_name].append(args)
+        )
+    return captured
+
+
+class TestLibrariesInTree:
+    def test_no_libraries_root_without_libraries(self, dock, project):
+        # Старые вызовы show_project(project) без библиотек не показывают
+        # зелёную папку «Библиотеки».
+        dock.show_project(project)
+        assert dock.tree.topLevelItemCount() == 1
+        assert dock._libraries is None
+        assert dock._project is project
+
+    def test_libraries_root_and_sorted_file_nodes(self, dock, project):
+        from src.modules.project_tree_dock import (
+            _FOLDER_ROLE,
+            _LIBRARY_ROLE,
+            _LIBRARY_ROOT_ROLE,
+        )
+
+        dock.show_project(project, ["zeta", "alpha.lua"])
+        assert dock._libraries == ["zeta", "alpha.lua"]
+        # корень проекта остаётся первым, папка библиотек — после него
+        assert dock.tree.topLevelItem(0).text(0) == "Demo"
+        root = _library_root(dock)
+        assert root.text(0) == t("project_tree.libraries")
+        assert root.data(0, _LIBRARY_ROOT_ROLE) is True
+        assert root.data(0, _FOLDER_ROLE) is None
+        assert root.data(0, Qt.ItemDataRole.UserRole) is None
+        assert root.isExpanded()
+        assert root.childCount() == 2
+        first, second = root.child(0), root.child(1)
+        # имена без .lua, отсортированные
+        assert first.text(0) == "alpha" and second.text(0) == "zeta"
+        for item, name in ((first, "alpha"), (second, "zeta")):
+            assert item.data(0, Qt.ItemDataRole.UserRole) == name
+            assert item.data(0, _LIBRARY_ROLE) is True
+            assert item.data(0, _FOLDER_ROLE) is None
+            assert item.toolTip(0) == name
+        # _walk_items обходит и узлы библиотек
+        assert [item.text(0) for item in dock._walk_items()] == [
+            "Demo", "main.lua", "z_root.lua",
+            "sub", "helper.lua", "deep", "inner.lua",
+            t("project_tree.libraries"), "alpha", "zeta",
+        ]
+
+    def test_library_icons_are_green_and_distinct(self, dock, project):
+        from src.modules.project_tree_dock import (
+            FILE_ICON,
+            FOLDER_ICON,
+            LIBRARY_FILE_ICON,
+            LIBRARY_FOLDER_ICON,
+        )
+        from src.ui.app_icons import tinted_icon
+
+        def image(icon):
+            return icon.pixmap(24, 24).toImage()
+
+        assert image(LIBRARY_FOLDER_ICON()) == image(tinted_icon("folder", "#4caf50"))
+        assert image(LIBRARY_FILE_ICON()) == image(tinted_icon("description", "#4caf50"))
+        assert image(LIBRARY_FOLDER_ICON()) != image(FOLDER_ICON())
+        assert image(LIBRARY_FILE_ICON()) != image(FILE_ICON())
+
+        dock.show_project(project, ["lib"])
+        root = _library_root(dock)
+        assert image(root.icon(0)) == image(LIBRARY_FOLDER_ICON())
+        assert image(root.child(0).icon(0)) == image(LIBRARY_FILE_ICON())
+
+    def test_set_libraries_updates_existing_tree(self, dock, project):
+        dock.show_project(project, [])
+        assert dock.tree.topLevelItemCount() == 2
+        dock.set_libraries(["b", "a"])
+        root = _library_root(dock)
+        assert [root.child(i).text(0) for i in range(root.childCount())] == ["a", "b"]
+        # без проекта set_libraries только запоминает список
+        dock.show_no_project()
+        dock.set_libraries(["x"])
+        assert dock._libraries == ["x"]
+        assert dock.tree.topLevelItemCount() == 0
+
+    def test_show_no_project_clears_libraries(self, dock, project):
+        dock.show_project(project, ["alpha"])
+        assert dock.tree.topLevelItemCount() == 2
+        dock.show_no_project()
+        assert dock.tree.topLevelItemCount() == 0
+        assert dock._project is None
+        assert dock._libraries is None
+        assert dock._libraries_expanded is True
+
+    def test_refresh_keeps_stored_libraries_and_accepts_new_list(self, dock, project):
+        dock.show_project(project, ["b", "a"])
+        dock.refresh(project)
+        root = _library_root(dock)
+        assert [root.child(i).text(0) for i in range(root.childCount())] == ["a", "b"]
+        dock.refresh(project, ["c"])
+        root = _library_root(dock)
+        assert [root.child(i).text(0) for i in range(root.childCount())] == ["c"]
+
+    def test_libraries_expansion_survives_refresh(self, dock, project):
+        dock.show_project(project, ["a"])
+        root = _library_root(dock)
+        assert root.isExpanded()
+        root.setExpanded(False)
+        assert dock._libraries_expanded is False
+        dock.refresh(project)
+        assert not _library_root(dock).isExpanded()
+        _library_root(dock).setExpanded(True)
+        assert dock._libraries_expanded is True
+        dock.refresh(project)
+        assert _library_root(dock).isExpanded()
+
+    def test_show_project_expands_libraries_by_default(self, dock, project):
+        dock.show_project(project, ["a"])
+        assert dock._libraries_expanded is True
+        assert _library_root(dock).isExpanded()
+        _library_root(dock).setExpanded(False)
+        assert dock._libraries_expanded is False
+        # новый проект/повторный show_project сбрасывает свёрнутость
+        dock.show_project(project, ["a"])
+        assert dock._libraries_expanded is True
+        assert _library_root(dock).isExpanded()
+
+    def test_badge_tooltips_skip_library_items(self, dock, project, qapp):
+        project.broadcast["main.lua"] = BroadcastConfig("all", numbers=[1, 2], bools=[3])
+        project.receive["main.lua"] = ReceiveConfig(
+            sources=["sub/helper.lua"],
+            numbers={"sub/helper.lua": [4, 5]},
+            bools={"sub/helper.lua": [6]},
+        )
+        dock.show_project(project, ["lib"])
+        dock.resize(120, 300)
+        dock.show()
+        qapp.processEvents()
+        # подсказка библиотеки (имя) не затирается пустой строкой
+        assert _library_root(dock).child(0).toolTip(0) == "lib"
+        assert "Каналов на приём: 3" in _find(dock, "main.lua").toolTip(0)
+
+
+class TestLibrarySignals:
+    def test_double_click_library_file_emits_library_open(self, dock, project):
+        dock.show_project(project, ["alpha"])
+        opened: list[str] = []
+        files: list[str] = []
+        dock.libraryOpenRequested.connect(opened.append)
+        dock.fileActivated.connect(files.append)
+        project_root = dock.tree.topLevelItem(0)
+        lib_root = _library_root(dock)
+        dock._on_item_double_clicked(_find(dock, "main.lua"), 0)
+        dock._on_item_double_clicked(project_root, 0)
+        dock._on_item_double_clicked(_find(dock, "sub"), 0)
+        dock._on_item_double_clicked(lib_root, 0)
+        assert files == ["main.lua"]
+        assert opened == []
+        dock._on_item_double_clicked(lib_root.child(0), 0)
+        assert opened == ["alpha"]
+        assert files == ["main.lua"]
+
+    def test_new_signals_exist(self):
+        for signal_name in (
+            "libraryOpenRequested",
+            "libraryCreateRequested",
+            "libraryApplyRequested",
+            "libraryDisableRequested",
+            "libraryRenameRequested",
+            "libraryDeleteRequested",
+            "fileMoveRequested",
+            "fileToLibraryRequested",
+            "libraryToProjectRequested",
+            "openInExplorerRequested",
+            "copyPathRequested",
+        ):
+            assert hasattr(ProjectTreeDock, signal_name), signal_name
+
+
+class TestDragAndDrop:
+    def test_drag_drop_flags_enabled(self, dock):
+        from PyQt6.QtWidgets import QAbstractItemView
+
+        tree = dock.tree
+        assert tree.dragEnabled()
+        assert tree.acceptDrops()
+        assert tree.showDropIndicator()
+        assert tree.dragDropMode() == QAbstractItemView.DragDropMode.DragDrop
+        assert tree.defaultDropAction() == Qt.DropAction.MoveAction
+
+    def test_project_file_drop_onto_project_folder_and_root(self, dock, project):
+        dock.show_project(project)
+        events = _capture_signals(dock, "fileMoveRequested")
+        dock._on_drop_requested(_find(dock, "z_root.lua"), _find(dock, "sub"))
+        assert events["fileMoveRequested"] == [("z_root.lua", "sub")]
+        dock._on_drop_requested(_find(dock, "sub/helper.lua"), dock.tree.topLevelItem(0))
+        assert events["fileMoveRequested"][-1] == ("sub/helper.lua", "")
+
+    def test_project_file_drop_onto_project_file_targets_parent(self, dock, project):
+        dock.show_project(project)
+        events = _capture_signals(dock, "fileMoveRequested")
+        # цель — файл: переносим в его папку
+        dock._on_drop_requested(_find(dock, "z_root.lua"), _find(dock, "sub/helper.lua"))
+        assert events["fileMoveRequested"] == [("z_root.lua", "sub")]
+        # уже в целевой папке — no-op
+        dock._on_drop_requested(_find(dock, "z_root.lua"), dock.tree.topLevelItem(0))
+        dock._on_drop_requested(_find(dock, "sub/helper.lua"), _find(dock, "sub"))
+        dock._on_drop_requested(_find(dock, "main.lua"), _find(dock, "z_root.lua"))
+        assert events["fileMoveRequested"] == [("z_root.lua", "sub")]
+
+    def test_project_file_drop_onto_libraries(self, dock, project):
+        dock.show_project(project, ["alpha"])
+        events = _capture_signals(dock, "fileMoveRequested", "fileToLibraryRequested")
+        lib_root = _library_root(dock)
+        dock._on_drop_requested(_find(dock, "sub/helper.lua"), lib_root)
+        dock._on_drop_requested(_find(dock, "main.lua"), lib_root.child(0))
+        assert events["fileToLibraryRequested"] == [("sub/helper.lua",), ("main.lua",)]
+        assert events["fileMoveRequested"] == []
+
+    def test_library_file_drop_onto_project(self, dock, project):
+        dock.show_project(project, ["alpha", "beta"])
+        events = _capture_signals(dock, "libraryToProjectRequested", "fileMoveRequested")
+        lib_root = _library_root(dock)
+        alpha = _library_items(dock)["alpha"]
+        beta = _library_items(dock)["beta"]
+        project_root = dock.tree.topLevelItem(0)
+        dock._on_drop_requested(alpha, _find(dock, "sub"))
+        dock._on_drop_requested(alpha, project_root)
+        dock._on_drop_requested(alpha, _find(dock, "sub/deep/inner.lua"))
+        dock._on_drop_requested(alpha, _find(dock, "main.lua"))
+        assert events["libraryToProjectRequested"] == [
+            ("alpha", "sub"),
+            ("alpha", ""),
+            ("alpha", "sub/deep"),
+            ("alpha", ""),
+        ]
+        # библиотека -> библиотеки — no-op
+        dock._on_drop_requested(alpha, lib_root)
+        dock._on_drop_requested(alpha, beta)
+        assert len(events["libraryToProjectRequested"]) == 4
+        assert events["fileMoveRequested"] == []
+
+    def test_folders_roots_and_missing_target_do_not_emit(self, dock, project):
+        dock.show_project(project, ["alpha"])
+        events = _capture_signals(
+            dock,
+            "fileMoveRequested",
+            "fileToLibraryRequested",
+            "libraryToProjectRequested",
+        )
+        lib_root = _library_root(dock)
+        project_root = dock.tree.topLevelItem(0)
+        dock._on_drop_requested(_find(dock, "sub"), _find(dock, "main.lua"))
+        dock._on_drop_requested(project_root, _find(dock, "sub"))
+        dock._on_drop_requested(lib_root, _find(dock, "sub"))
+        dock._on_drop_requested(_find(dock, "main.lua"), None)
+        dock._on_drop_requested(None, _find(dock, "sub"))
+        assert all(not emitted for emitted in events.values())
+
+    def test_tree_drop_event_emits_drop_requested_without_visual_move(
+        self, dock, project, monkeypatch
+    ):
+        dock.show_project(project, ["alpha"])
+        tree = dock.tree
+        source = _find(dock, "main.lua")
+        target = _find(dock, "sub")
+        monkeypatch.setattr(tree, "itemAt", lambda _position: target)
+
+        received = []
+        tree.dropRequested.connect(lambda s, t_item: received.append((s, t_item)))
+        events = _capture_signals(dock, "fileMoveRequested")
+
+        class FakeEvent:
+            def __init__(self, source_obj):
+                self._source = source_obj
+                self.accepted = False
+                self.ignored = False
+                self.drop_action = None
+
+            def source(self):
+                return self._source
+
+            def acceptProposedAction(self):
+                self.accepted = True
+
+            def accept(self):
+                self.accepted = True
+
+            def ignore(self):
+                self.ignored = True
+
+            def setDropAction(self, action):
+                self.drop_action = action
+
+            def position(self):
+                return QPointF(0, 0)
+
+        # startDrag запоминает только файлы; папка не перетаскивается
+        tree.setCurrentItem(_find(dock, "sub"))
+        tree.startDrag(Qt.DropAction.MoveAction)
+        assert tree._drag_source_item is _find(dock, "sub")
+        assert not tree._is_file_item(tree._drag_source_item)
+        assert tree._is_file_item(source)
+        assert tree._is_file_item(_library_root(dock).child(0))
+        assert not tree._is_file_item(tree.topLevelItem(0))
+        assert not tree._is_file_item(_library_root(dock))
+
+        tree._drag_source_item = source
+        enter = FakeEvent(tree)
+        tree.dragEnterEvent(enter)
+        assert enter.accepted and not enter.ignored
+        move = FakeEvent(tree)
+        tree.dragMoveEvent(move)
+        assert move.accepted and not move.ignored
+
+        drop = FakeEvent(tree)
+        tree.dropEvent(drop)
+        assert drop.accepted and not drop.ignored
+        # не MoveAction: Qt не должен визуально удалять источник
+        assert drop.drop_action == Qt.DropAction.CopyAction
+        assert received == [(source, target)]
+        assert events["fileMoveRequested"] == [("main.lua", "sub")]
+        # встроенного перемещения нет: узел остался файлом в корне
+        assert _find(dock, "main.lua") is source
+
+        # внешний источник (source is None) и папка не принимаются
+        foreign = FakeEvent(None)
+        tree.dragEnterEvent(foreign)
+        assert foreign.ignored
+        tree._drag_source_item = _find(dock, "sub")
+        folder_enter = FakeEvent(tree)
+        tree.dragEnterEvent(folder_enter)
+        assert folder_enter.ignored
+        folder_drop = FakeEvent(tree)
+        tree.dropEvent(folder_drop)
+        assert folder_drop.ignored
+        assert events["fileMoveRequested"] == [("main.lua", "sub")]
+
+
+class _FakeSignal:
+    def __init__(self):
+        self._slots = []
+
+    def connect(self, slot):
+        self._slots.append(slot)
+
+    def emit(self, *args):
+        for slot in list(self._slots):
+            slot(*args)
+
+
+class _FakeAction:
+    def __init__(self, text: str, menu=None):
+        self._text = text
+        self.triggered = _FakeSignal()
+        self._menu = menu
+
+    def text(self) -> str:
+        return self._text
+
+    def menu(self):
+        return self._menu
+
+    def trigger(self) -> None:
+        self.triggered.emit()
+
+
+class _FakeMenu:
+    """Заглушка QMenu: записывает действия, не открывая модальное меню."""
+
+    def __init__(self, *args, **kwargs):
+        self._actions: list[_FakeAction] = []
+        self.exec_called = False
+
+    def addAction(self, *args) -> _FakeAction:
+        action = _FakeAction(args[-1] if args else "")
+        self._actions.append(action)
+        return action
+
+    def addMenu(self, *args):
+        submenu = _FakeMenu()
+        self._actions.append(_FakeAction(args[-1] if args else "", menu=submenu))
+        return submenu
+
+    def addSeparator(self) -> None:
+        pass
+
+    def actions(self) -> list[_FakeAction]:
+        return list(self._actions)
+
+    def exec(self, *args, **kwargs) -> None:
+        self.exec_called = True
+
+
+@pytest.fixture
+def fake_menus(monkeypatch):
+    import src.modules.project_tree_dock as module
+
+    created: list[_FakeMenu] = []
+
+    class RecordingMenu(_FakeMenu):
+        def __init__(self, *args, **kwargs):
+            super().__init__(*args, **kwargs)
+            created.append(self)
+
+    monkeypatch.setattr(module, "QMenu", RecordingMenu)
+    return created
+
+
+def _open_menu(dock: ProjectTreeDock, item, menus, monkeypatch) -> list[_FakeAction]:
+    """Открывает контекстное меню для узла через заглушку QMenu."""
+    menus.clear()
+    monkeypatch.setattr(dock.tree, "itemAt", lambda _position: item)
+    dock._on_context_menu(QPoint(0, 0))
+    assert len(menus) == 1
+    menu = menus[0]
+    assert menu.exec_called
+    return menu.actions()
+
+
+def _top_level_actions(actions: list[_FakeAction]) -> list[_FakeAction]:
+    """Действия верхнего уровня (без пункта-подменю «Добавить»)."""
+    return [action for action in actions if action.menu() is None]
+
+
+class TestContextMenuActions:
+    def test_project_file_menu_keeps_actions_and_adds_explorer_and_copy(
+        self, dock, project, fake_menus, monkeypatch
+    ):
+        dock.show_project(project)
+        actions = _top_level_actions(
+            _open_menu(dock, _find(dock, "main.lua"), fake_menus, monkeypatch)
+        )
+        assert [a.text() for a in actions] == [
+            t("project_tree.library_settings"),
+            t("project_tree.rename"),
+            t("project_tree.delete"),
+            t("project_tree.open_in_explorer"),
+            t("project_tree.copy_path"),
+        ]
+        explorer = _capture_signals(dock, "openInExplorerRequested")
+        copy = _capture_signals(dock, "copyPathRequested")
+        actions[3].trigger()
+        actions[4].trigger()
+        assert explorer["openInExplorerRequested"] == [("project_file", "main.lua")]
+        assert copy["copyPathRequested"] == [("project_file", "main.lua")]
+
+    def test_project_folder_menu_emits_folder_kind(self, dock, project, fake_menus, monkeypatch):
+        dock.show_project(project)
+        actions = _top_level_actions(
+            _open_menu(dock, _find(dock, "sub"), fake_menus, monkeypatch)
+        )
+        assert actions[-2].text() == t("project_tree.open_in_explorer")
+        assert actions[-1].text() == t("project_tree.copy_path")
+        explorer = _capture_signals(dock, "openInExplorerRequested")
+        copy = _capture_signals(dock, "copyPathRequested")
+        actions[-2].trigger()
+        actions[-1].trigger()
+        assert explorer["openInExplorerRequested"] == [("project_folder", "sub")]
+        assert copy["copyPathRequested"] == [("project_folder", "sub")]
+
+    def test_project_root_menu_emits_empty_folder_name(
+        self, dock, project, fake_menus, monkeypatch
+    ):
+        dock.show_project(project)
+        actions = _top_level_actions(
+            _open_menu(dock, dock.tree.topLevelItem(0), fake_menus, monkeypatch)
+        )
+        explorer = _capture_signals(dock, "openInExplorerRequested")
+        copy = _capture_signals(dock, "copyPathRequested")
+        actions[-2].trigger()
+        actions[-1].trigger()
+        assert explorer["openInExplorerRequested"] == [("project_folder", "")]
+        assert copy["copyPathRequested"] == [("project_folder", "")]
+
+    def test_library_root_menu(self, dock, project, fake_menus, monkeypatch):
+        dock.show_project(project, ["alpha"])
+        lib_root = _library_root(dock)
+        actions = _top_level_actions(
+            _open_menu(dock, lib_root, fake_menus, monkeypatch)
+        )
+        assert [a.text() for a in actions] == [
+            t("libraries.create"),
+            t("project_tree.open_in_explorer"),
+            t("project_tree.copy_path"),
+        ]
+        created = _capture_signals(dock, "libraryCreateRequested")
+        explorer = _capture_signals(dock, "openInExplorerRequested")
+        copy = _capture_signals(dock, "copyPathRequested")
+        actions[0].trigger()
+        actions[1].trigger()
+        actions[2].trigger()
+        assert created["libraryCreateRequested"] == [()]
+        assert explorer["openInExplorerRequested"] == [("library_folder", "")]
+        assert copy["copyPathRequested"] == [("library_folder", "")]
+        assert dock._context_add_target(lib_root) == ""
+
+    def test_library_file_menu(self, dock, project, fake_menus, monkeypatch):
+        dock.show_project(project, ["alpha"])
+        lib_root = _library_root(dock)
+        lib_file = lib_root.child(0)
+        actions = _top_level_actions(_open_menu(dock, lib_file, fake_menus, monkeypatch))
+        assert [a.text() for a in actions] == [
+            t("libraries.open"),
+            t("libraries.apply"),
+            t("libraries.disable"),
+            t("libraries.rename"),
+            t("libraries.delete"),
+            t("project_tree.open_in_explorer"),
+            t("project_tree.copy_path"),
+        ]
+        opened = _capture_signals(dock, "libraryOpenRequested")
+        applied = _capture_signals(dock, "libraryApplyRequested")
+        disabled = _capture_signals(dock, "libraryDisableRequested")
+        renamed = _capture_signals(dock, "libraryRenameRequested")
+        deleted = _capture_signals(dock, "libraryDeleteRequested")
+        explorer = _capture_signals(dock, "openInExplorerRequested")
+        copy = _capture_signals(dock, "copyPathRequested")
+        for action in actions:
+            action.trigger()
+        assert opened["libraryOpenRequested"] == [("alpha",)]
+        assert applied["libraryApplyRequested"] == [("alpha",)]
+        assert disabled["libraryDisableRequested"] == [("alpha",)]
+        assert renamed["libraryRenameRequested"] == [("alpha",)]
+        assert deleted["libraryDeleteRequested"] == [("alpha",)]
+        assert explorer["openInExplorerRequested"] == [("library_file", "alpha")]
+        assert copy["copyPathRequested"] == [("library_file", "alpha")]
+        assert dock._context_add_target(lib_file) == ""

@@ -17,22 +17,14 @@ from src.ui.dialogs.add_highlight_group_dialog import AddHighlightGroupDialog
 from src.ui.dialogs.edit_pattern_group_dialog import EditPatternGroupDialog
 from src.ui.lua.lua_syntax_highlighter import LuaSyntaxHighlighter, translate_group_label
 
-# Имя, предлагаемое для сохранения, если пользователь ещё ни разу не
-# сохранял именованную тему (поле выбора темы пустое/без вариантов).
 CURRENT_THEME_FALLBACK_NAME = "highlight.current_theme_fallback"
 
 
-class HighlightSettingsDialog(QDialog):
-    """Настройка групп подсветки синтаксиса. Все группы равноправны —
-    словарные, заданные регулярным выражением и "параметры функций" можно
-    менять и удалять; "Сбросить к заводским настройкам" возвращает
-    стартовый набор (тоже полностью редактируемый). Сохраняется в тему,
-    выбранную пользователем из выпадающего списка (можно ввести и новое имя).
-    """
+class HighlightSettingsWidget(QWidget):
+    """Настройка групп подсветки синтаксиса (встраивается во вкладку настроек)."""
 
     def __init__(self, highlighter: LuaSyntaxHighlighter, parent=None):
         super().__init__(parent)
-        self.setWindowTitle(t("highlight.settings_title"))
         self._highlighter = highlighter
         self._color_buttons: dict[str, QPushButton] = {}
         self._rows: dict[str, QWidget] = {}
@@ -63,15 +55,10 @@ class HighlightSettingsDialog(QDialog):
         save_row.addWidget(self.theme_combo, stretch=1)
         save_row.addWidget(save_theme_button)
 
-        close_buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close, self)
-        close_buttons.rejected.connect(self.close)
-        close_buttons.accepted.connect(self.close)
-
         outer_layout = QVBoxLayout(self)
         outer_layout.addLayout(self._rows_layout)
         outer_layout.addLayout(actions_layout)
         outer_layout.addLayout(save_row)
-        outer_layout.addWidget(close_buttons)
 
     def _add_row(self, key: str, label: str) -> None:
         row = QWidget(self)
@@ -88,8 +75,6 @@ class HighlightSettingsDialog(QDialog):
         self._refresh_color_button(key)
         row_layout.addWidget(color_button)
 
-        # У групп "параметры функций" нет списка слов/паттерна для правки —
-        # только цвет (уже есть кнопка выше) и удаление.
         if self._highlighter.is_word_group(key) or self._highlighter.is_pattern_group(key):
             edit_button = QPushButton(t("highlight.edit"), row)
             edit_button.clicked.connect(lambda _checked=False, k=key: self._edit_group(k))
@@ -212,8 +197,6 @@ class HighlightSettingsDialog(QDialog):
             self.theme_combo.setCurrentText(t(CURRENT_THEME_FALLBACK_NAME))
 
     def _save_to_theme(self) -> None:
-        """Сохраняет текущие настройки подсветки в тему, выбранную в выпадающем
-        списке (можно выбрать существующую или ввести название новой)."""
         name = self.theme_combo.currentText().strip() or t(CURRENT_THEME_FALLBACK_NAME)
 
         theme = theme_manager.try_load_theme(name) if name in theme_manager.list_themes() else theme_manager.load_active_theme()
@@ -222,3 +205,19 @@ class HighlightSettingsDialog(QDialog):
         theme_manager.set_active_theme_name(name)
         self._reload_theme_combo()
         QMessageBox.information(self, t("highlight.save_to_theme"), t("highlight.saved_to_theme", name=name))
+
+
+class HighlightSettingsDialog(QDialog):
+    """Отдельное окно настроек подсветки (обёртка над HighlightSettingsWidget)."""
+
+    def __init__(self, highlighter: LuaSyntaxHighlighter, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle(t("highlight.settings_title"))
+        self.widget = HighlightSettingsWidget(highlighter, self)
+        close_buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close, self)
+        close_buttons.button(QDialogButtonBox.StandardButton.Close).setText(t("settings.close"))
+        close_buttons.rejected.connect(self.close)
+        close_buttons.accepted.connect(self.close)
+        outer = QVBoxLayout(self)
+        outer.addWidget(self.widget, stretch=1)
+        outer.addWidget(close_buttons)

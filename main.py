@@ -83,6 +83,9 @@ def main() -> int:
     app.setStyleSheet(render_qss(load_active_theme()))
     window = MainWindow()
     window.show()
+    # Список изменений — при первом запуске после обновления (сравнение с
+    # последней увиденной версией в настройках).
+    window.show_changelog_if_needed()
     # Проверка обновлений на GitHub — после показа окна и из main(), а не из
     # MainWindow.__init__: тесты создают окно напрямую и в сеть не ходят.
     window.start_update_check()

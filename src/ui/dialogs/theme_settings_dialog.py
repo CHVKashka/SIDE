@@ -24,20 +24,11 @@ from src.ui.theme.theme import DEFAULT_THEME, FONT_FIELDS, THEME_FIELDS, render_
 FALLBACK_FONT_CHOICES = ("Segoe UI", "Arial", "Consolas", "Courier New", "monospace", "sans-serif")
 
 
-class ThemeSettingsDialog(QDialog):
-    """Настройка внешнего вида всей программы: цвет каждого элемента темы,
-    шрифт интерфейса и шрифт кода, сохранение/загрузка/удаление именованных
-    тем. Изменения применяются сразу же (превью), независимо от того,
-    сохранены они или нет.
-
-    Настройки подсветки синтаксиса (см. `highlighter`) — часть той же темы:
-    сохраняются/загружаются/сбрасываются вместе с цветами интерфейса.
-    """
+class ThemeSettingsWidget(QWidget):
+    """Настройка внешнего вида всей программы: цвета темы, шрифты, темы."""
 
     def __init__(self, app: QApplication, highlighter: LuaSyntaxHighlighter, console_dock=None, parent=None):
         super().__init__(parent)
-        self.setWindowTitle(t("theme_settings.title"))
-        self.resize(480, 600)
         self._app = app
         self._highlighter = highlighter
         self._console_dock = console_dock
@@ -107,16 +98,11 @@ class ThemeSettingsDialog(QDialog):
         reset_button = QPushButton(t("theme_settings.reset_default"), self)
         reset_button.clicked.connect(self._reset_default)
 
-        close_buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close, self)
-        close_buttons.rejected.connect(self.close)
-        close_buttons.accepted.connect(self.close)
-
         outer = QVBoxLayout(self)
         outer.addWidget(scroll, stretch=1)
         outer.addLayout(saved_row)
         outer.addLayout(save_row)
         outer.addWidget(reset_button)
-        outer.addWidget(close_buttons)
 
     def _pick_color(self, key: str) -> None:
         color = QColorDialog.getColor(QColor(self._theme.get(key, DEFAULT_THEME[key])), self, t("highlight.pick_color"))
@@ -210,3 +196,20 @@ class ThemeSettingsDialog(QDialog):
         theme_manager.set_active_theme_name(None)
         self.name_edit.setText("")
         self._highlighter.reset_to_defaults()
+
+
+class ThemeSettingsDialog(QDialog):
+    """Отдельное окно настроек внешнего вида (обёртка над ThemeSettingsWidget)."""
+
+    def __init__(self, app: QApplication, highlighter: LuaSyntaxHighlighter, console_dock=None, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle(t("theme_settings.title"))
+        self.resize(480, 600)
+        self.widget = ThemeSettingsWidget(app, highlighter, console_dock, self)
+        close_buttons = QDialogButtonBox(QDialogButtonBox.StandardButton.Close, self)
+        close_buttons.button(QDialogButtonBox.StandardButton.Close).setText(t("settings.close"))
+        close_buttons.rejected.connect(self.close)
+        close_buttons.accepted.connect(self.close)
+        outer = QVBoxLayout(self)
+        outer.addWidget(self.widget, stretch=1)
+        outer.addWidget(close_buttons)

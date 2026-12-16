@@ -141,6 +141,8 @@ def main_window(qapp, dialog_stubs):
     window.close()
     window.deleteLater()
     qapp.processEvents()
+    for stale in libraries_mod.LIBRARIES_DIR.glob("*.lua"):
+        stale.unlink()
     del window
     gc.collect()
 

@@ -43,45 +43,45 @@ class TestLineComment:
     def test_comment_and_uncomment_single_line(self, editor):
         editor.setPlainText("local x = 1")
         cursor_in(editor, block_position(editor, 0, 5))
-        press(editor, Qt.Key.Key_Slash, "/", Qt.KeyboardModifier.ControlModifier)
+        editor.toggle_line_comment()
         assert lines(editor) == ["-- local x = 1"]
-        press(editor, Qt.Key.Key_Slash, "/", Qt.KeyboardModifier.ControlModifier)
+        editor.toggle_line_comment()
         assert lines(editor) == ["local x = 1"]
 
     def test_uncomment_without_space(self, editor):
         editor.setPlainText("--comment")
         cursor_in(editor, 2)
-        press(editor, Qt.Key.Key_Slash, "/", Qt.KeyboardModifier.ControlModifier)
+        editor.toggle_line_comment()
         assert lines(editor) == ["comment"]
 
     def test_indent_is_preserved(self, editor):
         editor.setPlainText("    local x = 1")
         cursor_in(editor, 5)
-        press(editor, Qt.Key.Key_Slash, "/", Qt.KeyboardModifier.ControlModifier)
+        editor.toggle_line_comment()
         assert lines(editor) == ["    -- local x = 1"]
 
     def test_tab_indent_is_preserved(self, editor):
         editor.setPlainText("\tlocal x = 1")
         cursor_in(editor, 1)
-        press(editor, Qt.Key.Key_Slash, "/", Qt.KeyboardModifier.ControlModifier)
+        editor.toggle_line_comment()
         assert lines(editor) == ["\t-- local x = 1"]
 
     def test_selection_comments_whole_lines_and_skips_empty(self, editor):
         editor.setPlainText("a\n\nb")
         cursor_in(editor, block_position(editor, 0, 1), block_position(editor, 2, 1))
-        press(editor, Qt.Key.Key_Slash, "/", Qt.KeyboardModifier.ControlModifier)
+        editor.toggle_line_comment()
         assert lines(editor) == ["-- a", "", "-- b"]
 
     def test_mixed_selection_comments_only_rest(self, editor):
         editor.setPlainText("-- a\nb")
         cursor_in(editor, 0, block_position(editor, 1, 1))
-        press(editor, Qt.Key.Key_Slash, "/", Qt.KeyboardModifier.ControlModifier)
+        editor.toggle_line_comment()
         assert lines(editor) == ["-- a", "-- b"]
 
     def test_fully_commented_selection_uncomments(self, editor):
         editor.setPlainText("-- a\n-- b")
         cursor_in(editor, 0, block_position(editor, 1, 1))
-        press(editor, Qt.Key.Key_Slash, "/", Qt.KeyboardModifier.ControlModifier)
+        editor.toggle_line_comment()
         assert lines(editor) == ["a", "b"]
 
 
@@ -115,29 +115,29 @@ class TestMoveLine:
     def test_move_down_keeps_offset(self, editor):
         editor.setPlainText("one\ntwo")
         cursor_in(editor, 1)  # внутри "one"
-        press(editor, Qt.Key.Key_Down, "", Qt.KeyboardModifier.AltModifier)
+        editor.move_line_down()
         assert lines(editor) == ["two", "one"]
         assert editor.textCursor().positionInBlock() == 1
 
     def test_move_up(self, editor):
         editor.setPlainText("one\ntwo")
         cursor_in(editor, block_position(editor, 1, 1))
-        press(editor, Qt.Key.Key_Up, "", Qt.KeyboardModifier.AltModifier)
+        editor.move_line_up()
         assert lines(editor) == ["two", "one"]
         assert editor.textCursor().positionInBlock() == 1
 
     def test_edges_are_noops(self, editor):
         editor.setPlainText("one\ntwo")
         cursor_in(editor, 0)
-        press(editor, Qt.Key.Key_Up, "", Qt.KeyboardModifier.AltModifier)
+        editor.move_line_up()
         cursor_in(editor, block_position(editor, 1, 3))
-        press(editor, Qt.Key.Key_Down, "", Qt.KeyboardModifier.AltModifier)
+        editor.move_line_down()
         assert lines(editor) == ["one", "two"]
 
     def test_moves_the_whole_selection(self, editor):
         editor.setPlainText("a\nb\nc")
         cursor_in(editor, 0, block_position(editor, 1, 1))
-        press(editor, Qt.Key.Key_Down, "", Qt.KeyboardModifier.AltModifier)
+        editor.move_line_down()
         assert lines(editor) == ["c", "a", "b"]
 
 
@@ -275,11 +275,11 @@ class TestSearch:
 class TestZoom:
     def test_zoom_in_out_and_reset(self, editor):
         assert editor.font().pointSize() == CodeEditor.DEFAULT_FONT_SIZE
-        press(editor, Qt.Key.Key_Equal, "=", Qt.KeyboardModifier.ControlModifier)
+        editor.zoom_in()
         assert editor.font().pointSize() == CodeEditor.DEFAULT_FONT_SIZE + 1
-        press(editor, Qt.Key.Key_Minus, "-", Qt.KeyboardModifier.ControlModifier)
+        editor.zoom_out()
         assert editor.font().pointSize() == CodeEditor.DEFAULT_FONT_SIZE
-        press(editor, Qt.Key.Key_0, "0", Qt.KeyboardModifier.ControlModifier)
+        editor.reset_zoom()
         assert editor.font().pointSize() == CodeEditor.DEFAULT_FONT_SIZE
 
     def test_font_size_is_clamped(self, editor):
@@ -479,3 +479,64 @@ class TestHelpers:
         assert CodeEditor._find_function_end("function() end", 0) == len("function() end")
         assert CodeEditor._find_function_end("function() function() end end", 0) == \
             len("function() function() end end")
+
+
+class TestLineEditingActions:
+    def test_duplicate_line_down(self, editor):
+        editor.setPlainText("one\ntwo")
+        cursor_in(editor, 1)
+        editor.duplicate_line_down()
+        assert lines(editor) == ["one", "one", "two"]
+        assert editor.textCursor().blockNumber() == 1
+        assert editor.textCursor().positionInBlock() == 1
+
+    def test_duplicate_line_up(self, editor):
+        editor.setPlainText("one\ntwo")
+        cursor_in(editor, block_position(editor, 1, 1))
+        editor.duplicate_line_up()
+        assert lines(editor) == ["one", "two", "two"]
+        assert editor.textCursor().blockNumber() == 2
+        assert editor.textCursor().positionInBlock() == 1
+
+    def test_duplicate_selection_down(self, editor):
+        editor.setPlainText("a\nb\nc")
+        cursor_in(editor, 0, block_position(editor, 1, 1))
+        editor.duplicate_line_down()
+        assert lines(editor) == ["a", "b", "a", "b", "c"]
+        assert editor.textCursor().hasSelection()
+
+    def test_delete_line(self, editor):
+        editor.setPlainText("a\nb\nc")
+        cursor_in(editor, block_position(editor, 1, 1))
+        editor.delete_line()
+        assert lines(editor) == ["a", "c"]
+        assert editor.textCursor().blockNumber() == 1
+
+    def test_delete_last_line(self, editor):
+        editor.setPlainText("a\nb")
+        cursor_in(editor, block_position(editor, 1, 1))
+        editor.delete_line()
+        assert lines(editor) == ["a"]
+
+    def test_delete_selection(self, editor):
+        editor.setPlainText("a\nb\nc")
+        cursor_in(editor, 0, block_position(editor, 1, 1))
+        editor.delete_line()
+        assert lines(editor) == ["c"]
+
+    def test_go_to_line(self, editor, monkeypatch):
+        editor.setPlainText("a\nb\nc")
+        monkeypatch.setattr("src.ui.code_editor.QInputDialog.getInt", lambda *a, **k: (2, True))
+        editor.go_to_line()
+        assert editor.textCursor().blockNumber() == 1
+
+    def test_find_next_opens_search_when_hidden(self, editor):
+        editor.show()
+        editor.find_next()
+        assert editor.search_bar_is_visible() is True
+
+    def test_show_completion_opens_popup(self, editor):
+        editor.setPlainText("ma")
+        cursor_in(editor, 2)
+        editor.show_completion()
+        assert editor._completer.popup().isVisible()

@@ -12,7 +12,17 @@ from PyQt6.QtGui import (
     QTextCursor,
     QTextFormat,
 )
-from PyQt6.QtWidgets import QCompleter, QHBoxLayout, QLabel, QLineEdit, QPlainTextEdit, QPushButton, QTextEdit, QWidget
+from PyQt6.QtWidgets import (
+    QCompleter,
+    QHBoxLayout,
+    QInputDialog,
+    QLabel,
+    QLineEdit,
+    QPlainTextEdit,
+    QPushButton,
+    QTextEdit,
+    QWidget,
+)
 
 from src.i18n import t
 from src.ui.app_icons import app_icon
@@ -226,14 +236,6 @@ class CodeEditor(QPlainTextEdit):
 
         self._build_search_bar()
         self.textChanged.connect(self._on_text_changed)
-
-        # Ctrl+F открывает поиск: WidgetWithChildrenShortcut — срабатывает и при
-        # фокусе внутри строки поиска.
-        self._search_shortcut = QShortcut(
-            QKeySequence.StandardKey.Find, self,
-            context=Qt.ShortcutContext.WidgetWithChildrenShortcut,
-        )
-        self._search_shortcut.activated.connect(self.show_search)
 
         self._update_viewport_margins()
         self._highlight_current_line()
@@ -861,11 +863,137 @@ class CodeEditor(QPlainTextEdit):
             new_cursor.setPosition(new_start_block.position() + min(end_offset, len(new_start_block.text())))
         self.setTextCursor(new_cursor)
 
+    # ---- публичные действия для настраиваемых горячих клавиш ----
+    def toggle_line_comment(self) -> None:
+        self._toggle_line_comment()
+
+    def move_line_up(self) -> None:
+        self._move_current_line(-1)
+
+    def move_line_down(self) -> None:
+        self._move_current_line(1)
+
+    def _line_range(self):
+        cursor = self.textCursor()
+        doc = self.document()
+        start_num = doc.findBlock(cursor.selectionStart()).blockNumber()
+        end_num = doc.findBlock(cursor.selectionEnd()).blockNumber()
+        if cursor.hasSelection():
+            end_block_at_pos = doc.findBlock(cursor.selectionEnd())
+            if end_block_at_pos.position() == cursor.selectionEnd() and end_num > start_num:
+                end_num -= 1
+        start_block = doc.findBlockByNumber(start_num)
+        end_block = doc.findBlockByNumber(end_num)
+        start_offset = cursor.selectionStart() - start_block.position()
+        end_offset = cursor.selectionEnd() - end_block.position()
+        lines = []
+        block = start_block
+        for _ in range(start_num, end_num + 1):
+            lines.append(block.text())
+            block = block.next()
+        return cursor, doc, start_num, end_num, start_block, end_block, start_offset, end_offset, lines
+
+    def _restore_line_selection(self, doc, start_num, end_num, start_offset, end_offset, had_selection):
+        start_block = doc.findBlockByNumber(start_num)
+        end_block = doc.findBlockByNumber(end_num)
+        new_cursor = QTextCursor(doc)
+        if had_selection:
+            new_cursor.setPosition(start_block.position() + min(start_offset, len(start_block.text())))
+            new_cursor.setPosition(
+                end_block.position() + min(end_offset, len(end_block.text())),
+                QTextCursor.MoveMode.KeepAnchor,
+            )
+        else:
+            new_cursor.setPosition(start_block.position() + min(start_offset, len(start_block.text())))
+        self.setTextCursor(new_cursor)
+
+    def duplicate_line_down(self) -> None:
+        cursor, doc, start_num, end_num, start_block, end_block, start_offset, end_offset, lines = self._line_range()
+        had_selection = cursor.hasSelection()
+        edit = QTextCursor(doc)
+        edit.beginEditBlock()
+        edit.setPosition(end_block.position() + len(end_block.text()))
+        edit.insertText("\n" + "\n".join(lines))
+        edit.endEditBlock()
+        new_start_num = end_num + 1
+        new_end_num = new_start_num + (end_num - start_num)
+        self._restore_line_selection(doc, new_start_num, new_end_num, start_offset, end_offset, had_selection)
+
+    def duplicate_line_up(self) -> None:
+        cursor, doc, start_num, end_num, start_block, end_block, start_offset, end_offset, lines = self._line_range()
+        had_selection = cursor.hasSelection()
+        edit = QTextCursor(doc)
+        edit.beginEditBlock()
+        edit.setPosition(start_block.position())
+        edit.insertText("\n".join(lines) + "\n")
+        edit.endEditBlock()
+        new_start_num = start_num + len(lines)
+        new_end_num = end_num + len(lines)
+        self._restore_line_selection(doc, new_start_num, new_end_num, start_offset, end_offset, had_selection)
+
+    def delete_line(self) -> None:
+        cursor, doc, start_num, end_num, start_block, end_block, start_offset, end_offset, _lines = self._line_range()
+        edit = QTextCursor(doc)
+        edit.beginEditBlock()
+        if end_num < doc.blockCount() - 1:
+            next_block = doc.findBlockByNumber(end_num + 1)
+            edit.setPosition(start_block.position())
+            edit.setPosition(next_block.position(), QTextCursor.MoveMode.KeepAnchor)
+            edit.removeSelectedText()
+            new_block_num = start_num
+        elif start_num > 0:
+            prev_block = doc.findBlockByNumber(start_num - 1)
+            edit.setPosition(prev_block.position() + len(prev_block.text()))
+            edit.setPosition(end_block.position() + len(end_block.text()), QTextCursor.MoveMode.KeepAnchor)
+            edit.removeSelectedText()
+            new_block_num = start_num - 1
+        else:
+            edit.setPosition(start_block.position())
+            edit.setPosition(end_block.position() + len(end_block.text()), QTextCursor.MoveMode.KeepAnchor)
+            edit.removeSelectedText()
+            new_block_num = 0
+        edit.endEditBlock()
+        new_block = doc.findBlockByNumber(min(new_block_num, max(0, doc.blockCount() - 1)))
+        new_cursor = QTextCursor(doc)
+        new_cursor.setPosition(new_block.position() + min(start_offset, len(new_block.text())))
+        self.setTextCursor(new_cursor)
+
+    def go_to_line(self) -> None:
+        doc = self.document()
+        line, ok = QInputDialog.getInt(
+            self,
+            t("editor.go_to_line.title"),
+            t("editor.go_to_line.prompt"),
+            1,
+            1,
+            max(1, doc.blockCount()),
+        )
+        if not ok:
+            return
+        line = max(1, min(line, doc.blockCount()))
+        block = doc.findBlockByNumber(line - 1)
+        cursor = QTextCursor(doc)
+        cursor.setPosition(block.position())
+        self.setTextCursor(cursor)
+        self.setFocus()
+
+    def find_next(self) -> None:
+        if self._search_bar.isVisible() and self._matches:
+            self._go_next()
+        else:
+            self.show_search()
+
+    def find_prev(self) -> None:
+        if self._search_bar.isVisible() and self._matches:
+            self._go_prev()
+        else:
+            self.show_search()
+
+    def show_completion(self) -> None:
+        self._update_completer(force=True)
+
     # ---- табуляция / авто-отступ ----
     def keyPressEvent(self, event) -> None:
-        ctrl = bool(event.modifiers() & Qt.KeyboardModifier.ControlModifier)
-        alt = bool(event.modifiers() & Qt.KeyboardModifier.AltModifier)
-
         # Пока попап автодополнения открыт, полностью берём на себя навигацию
         # и принятие/закрытие: QCompleter.setWidget() НЕ подключает эти клавиши
         # автоматически (в отличие от того, что можно ожидать по C++-примеру) —
@@ -904,47 +1032,25 @@ class CodeEditor(QPlainTextEdit):
         if self._extra_cursors and self._handle_multi_cursor_key(event):
             return
 
-        is_completion_shortcut = ctrl and event.key() == Qt.Key.Key_Space
+        if event.key() == Qt.Key.Key_Tab:
+            if self.textCursor().hasSelection():
+                self._indent_selection(unindent=False)
+            else:
+                self.insertPlainText(self.TAB_CHAR)
+            return
+        if event.key() == Qt.Key.Key_Backtab:
+            self._indent_selection(unindent=True)
+            return
+        if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
+            self._handle_enter()
+            return
 
-        if not is_completion_shortcut:
-            if ctrl and event.key() in (Qt.Key.Key_Plus, Qt.Key.Key_Equal):
-                self.zoom_in()
-                return
-            if ctrl and event.key() == Qt.Key.Key_Minus:
-                self.zoom_out()
-                return
-            if ctrl and event.key() == Qt.Key.Key_0:
-                self.reset_zoom()
-                return
-            if ctrl and event.key() == Qt.Key.Key_Slash:
-                self._toggle_line_comment()
-                return
-            if alt and event.key() == Qt.Key.Key_Up:
-                self._move_current_line(-1)
-                return
-            if alt and event.key() == Qt.Key.Key_Down:
-                self._move_current_line(1)
-                return
+        if self._handle_typed_char(event):
+            self._update_completer(force=False)
+            return
 
-            if event.key() == Qt.Key.Key_Tab:
-                if self.textCursor().hasSelection():
-                    self._indent_selection(unindent=False)
-                else:
-                    self.insertPlainText(self.TAB_CHAR)
-                return
-            if event.key() == Qt.Key.Key_Backtab:
-                self._indent_selection(unindent=True)
-                return
-            if event.key() in (Qt.Key.Key_Return, Qt.Key.Key_Enter):
-                self._handle_enter()
-                return
-
-            if self._handle_typed_char(event):
-                return
-
-            super().keyPressEvent(event)
-
-        self._update_completer(force=is_completion_shortcut)
+        super().keyPressEvent(event)
+        self._update_completer(force=False)
 
     # ---- автодополнение ----
     def _completion_prefix(self) -> str:

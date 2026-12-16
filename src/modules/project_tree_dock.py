@@ -1,6 +1,7 @@
 from PyQt6.QtCore import QEvent, QRect, QRectF, QSize, Qt, pyqtSignal
 from PyQt6.QtGui import QColor, QFontMetrics, QIcon, QPainter, QPalette
 from PyQt6.QtWidgets import (
+    QAbstractItemView,
     QHeaderView,
     QMenu,
     QStyle,
@@ -25,11 +26,18 @@ _RECEIVE_ROLE = Qt.ItemDataRole.UserRole + 3
 _SEND_ROLE = Qt.ItemDataRole.UserRole + 4
 # Роль состояния файла для цветной точки в бейдже: idle/running/error.
 _STATUS_ROLE = Qt.ItemDataRole.UserRole + 5
+# Роль флага «файл библиотеки» (узел в разделе «Библиотеки»).
+_LIBRARY_ROLE = Qt.ItemDataRole.UserRole + 6
+# Роль флага «корень раздела библиотек» в дереве проекта.
+_LIBRARY_ROOT_ROLE = Qt.ItemDataRole.UserRole + 7
 
 # Иконки дерева: файлы — «описание» (#dd40ff), папки и корень проекта —
 # «папка» (#44a6eb), бейджи каналов — стрелки приглушённого цвета темы.
 FILE_ICON = lambda: tinted_icon("description", "#dd40ff")
 FOLDER_ICON = lambda: tinted_icon("folder", "#44a6eb")
+# Библиотеки в дереве проекта — зелёные иконки (папка и файл).
+LIBRARY_FOLDER_ICON = lambda: tinted_icon("folder", "#4caf50")
+LIBRARY_FILE_ICON = lambda: tinted_icon("description", "#4caf50")
 SEND_ICON = lambda: tinted_icon("arrow_upward", "#c8cdd6")
 RECEIVE_ICON = lambda: tinted_icon("arrow_downward", "#c8cdd6")
 # Маленькая стрелка «индикаторы скрыты» (когда бейдж не помещается в строку).
@@ -232,9 +240,67 @@ class _Tree(QTreeWidget):
     перед штатной отрисовкой строки (навигация стрелками не страдает).
 
     `resized` эмитится при изменении ширины вьюпорта — по нему док
-    пересчитывает, помещается ли бейдж в строку, и обновляет подсказки."""
+    пересчитывает, помещается ли бейдж в строку, и обновляет подсказки.
+
+    Перетаскивание (ЛКМ) ограничено файлами: `startDrag` запоминает
+    исходный узел (файл проекта или библиотеки), `dropEvent` не выполняет
+    встроенное перемещение, а эмитит `dropRequested(source, target)` —
+    фактическое перемещение и перерисовку делает `MainWindow`."""
 
     resized = pyqtSignal()
+    dropRequested = pyqtSignal(object, object)
+
+    def __init__(self, parent=None):
+        super().__init__(parent)
+        self._drag_source_item = None
+
+    @staticmethod
+    def _is_file_item(item) -> bool:
+        """Узел — файл (проекта или библиотеки), а не папка/корень."""
+        if item is None:
+            return False
+        if item.data(0, _LIBRARY_ROOT_ROLE):
+            return False
+        if item.data(0, _FOLDER_ROLE) is not None:
+            return False
+        return bool(item.data(0, Qt.ItemDataRole.UserRole))
+
+    def _is_internal_file_drag(self, event) -> bool:
+        return event.source() is self and self._is_file_item(self._drag_source_item)
+
+    def startDrag(self, supportedActions) -> None:
+        self._drag_source_item = self.currentItem()
+        if not self._is_file_item(self._drag_source_item):
+            return
+        super().startDrag(supportedActions)
+
+    def dragEnterEvent(self, event) -> None:
+        if self._is_internal_file_drag(event):
+            event.acceptProposedAction()
+            return
+        event.ignore()
+
+    def dragMoveEvent(self, event) -> None:
+        if self._is_internal_file_drag(event):
+            event.acceptProposedAction()
+            return
+        event.ignore()
+
+    def dropEvent(self, event) -> None:
+        if not self._is_internal_file_drag(event):
+            event.ignore()
+            return
+        source = self._drag_source_item
+        if hasattr(event, "position"):
+            position = event.position().toPoint()
+        else:
+            position = event.pos()
+        target = self.itemAt(position)
+        self.dropRequested.emit(source, target)
+        # Не оставляем proposedAction = MoveAction: Qt воспринял бы это как
+        # «исходный элемент перемещён» и удалил бы его из дерева визуально.
+        event.setDropAction(Qt.DropAction.CopyAction)
+        event.accept()
 
     def drawRow(self, painter, options, index) -> None:
         options.state &= ~QStyle.StateFlag.State_HasFocus
@@ -409,6 +475,22 @@ class ProjectTreeDock(BaseDockWidget):
     fileRemoveRequested = pyqtSignal(str)
     folderRenameRequested = pyqtSignal(str)
     folderRemoveRequested = pyqtSignal(str)
+    # Библиотеки в дереве проекта (зелёная папка «Библиотеки»): открытие,
+    # создание, вставка/отключение в текущий файл, переименование и удаление.
+    libraryOpenRequested = pyqtSignal(str)
+    libraryCreateRequested = pyqtSignal()
+    libraryApplyRequested = pyqtSignal(str)
+    libraryDisableRequested = pyqtSignal(str)
+    libraryRenameRequested = pyqtSignal(str)
+    libraryDeleteRequested = pyqtSignal(str)
+    # Перемещение файлов drag & drop (ЛКМ): файл проекта -> папка проекта,
+    # файл проекта -> библиотеки, файл библиотеки -> папка проекта.
+    fileMoveRequested = pyqtSignal(str, str)
+    fileToLibraryRequested = pyqtSignal(str)
+    libraryToProjectRequested = pyqtSignal(str, str)
+    # «Открыть в проводнике» / «Копировать путь»: (вид узла, имя).
+    openInExplorerRequested = pyqtSignal(str, str)
+    copyPathRequested = pyqtSignal(str, str)
 
     def __init__(self, parent=None):
         super().__init__(t("dock.project_tree.title"), parent)
@@ -418,6 +500,11 @@ class ProjectTreeDock(BaseDockWidget):
         self._folder_keys: set[str] = set()
         self._file_statuses: dict[str, str] = {}
         self._file_items: dict[str, QTreeWidgetItem] = {}
+        # Список библиотек для зелёной папки «Библиотеки»; None — папку не
+        # показывать (старые вызовы show_project(project) без библиотек).
+        self._libraries: list[str] | None = None
+        self._libraries_expanded = True
+        self._project = None
 
         self.tree = _Tree(self.content)
         self.tree.setObjectName("ProjectTreeDock_tree")
@@ -444,6 +531,14 @@ class ProjectTreeDock(BaseDockWidget):
         # каналов при сжатии скрываются и уходят в подсказку, задано
         # пользователем).
         self.tree.setMinimumWidth(TREE_MIN_WIDTH)
+        # Перетаскивание файлов (ЛКМ): дерево принимает только внутренние
+        # перетаскивания файлов; фактическое перемещение делает MainWindow
+        # по сигналу dropRequested.
+        self.tree.setDragEnabled(True)
+        self.tree.setAcceptDrops(True)
+        self.tree.setDropIndicatorShown(True)
+        self.tree.setDragDropMode(QAbstractItemView.DragDropMode.DragDrop)
+        self.tree.setDefaultDropAction(Qt.DropAction.MoveAction)
         # Колонка имени: точка несохранённости ПЕРЕД иконкой + название +
         # бейдж каналов (если помещается).
         self.tree.setItemDelegateForColumn(0, _FileNameDelegate(self.tree))
@@ -451,12 +546,17 @@ class ProjectTreeDock(BaseDockWidget):
         self.tree.itemDoubleClicked.connect(self._on_item_double_clicked)
         self.tree.itemExpanded.connect(self._on_folder_expanded)
         self.tree.itemCollapsed.connect(self._on_folder_collapsed)
+        self.tree.dropRequested.connect(self._on_drop_requested)
         self.tree.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.tree.customContextMenuRequested.connect(self._on_context_menu)
         self.content_layout.addWidget(self.tree)
 
-    def show_project(self, project) -> None:
+    def show_project(self, project, libraries=None) -> None:
+        if libraries is not None:
+            self._libraries = list(libraries)
+        self._project = project
         self._expanded_folders.clear()
+        self._libraries_expanded = True
         self._file_statuses.clear()
         self.refresh(project)
         self.tree.expandAll()
@@ -465,6 +565,7 @@ class ProjectTreeDock(BaseDockWidget):
         # ("" — корень проекта: его раскрытость отслеживается наравне с папками).
         self._expanded_folders |= set(self._folder_keys)
         self._expanded_folders.add("")
+        self._libraries_expanded = True
 
     def show_no_project(self) -> None:
         self.tree.clear()
@@ -472,6 +573,15 @@ class ProjectTreeDock(BaseDockWidget):
         self._folder_keys.clear()
         self._file_statuses.clear()
         self._file_items.clear()
+        self._libraries = None
+        self._libraries_expanded = True
+        self._project = None
+
+    def set_libraries(self, names) -> None:
+        """Обновляет список библиотек в зелёной папке дерева."""
+        self._libraries = list(names)
+        if self._project is not None:
+            self.refresh(self._project)
 
     def set_file_status(self, filename: str, status: str) -> None:
         """Меняет состояние файла (idle/running/error) — цветную точку в бейдже."""
@@ -494,7 +604,11 @@ class ProjectTreeDock(BaseDockWidget):
         self.tree.viewport().update()
         self._update_badge_tooltips()
 
-    def refresh(self, project) -> None:
+    def refresh(self, project, libraries=None) -> None:
+        if libraries is not None:
+            self._libraries = list(libraries)
+        self._project = project
+        libraries_expanded = self._libraries_expanded
         previous_folders = self._folder_keys
         self.tree.clear()
         self._folder_keys = set()
@@ -573,6 +687,30 @@ class ProjectTreeDock(BaseDockWidget):
                 build(folder_node(key), key)
 
         build(root, "")
+
+        if self._libraries is not None:
+            libraries_root = QTreeWidgetItem([t("project_tree.libraries")])
+            libraries_root.setIcon(0, LIBRARY_FOLDER_ICON())
+            libraries_root.setData(0, Qt.ItemDataRole.UserRole, None)
+            libraries_root.setData(0, _FOLDER_ROLE, None)
+            libraries_root.setData(0, _LIBRARY_ROOT_ROLE, True)
+            self.tree.addTopLevelItem(libraries_root)
+            names = sorted(
+                name[:-4] if name.lower().endswith(".lua") else name
+                for name in self._libraries
+            )
+            for name in names:
+                item = QTreeWidgetItem([name])
+                item.setIcon(0, LIBRARY_FILE_ICON())
+                item.setData(0, Qt.ItemDataRole.UserRole, name)
+                item.setData(0, _LIBRARY_ROLE, True)
+                item.setData(0, _FOLDER_ROLE, None)
+                item.setToolTip(0, name)
+                libraries_root.addChild(item)
+            # Раскрытость папки библиотек переживает refresh; по умолчанию
+            # она развёрнута (как и папки проекта).
+            libraries_root.setExpanded(libraries_expanded)
+
         self._update_badge_tooltips()
 
     def _fill_channel_badges(self, item: QTreeWidgetItem, project, filename: str) -> None:
@@ -607,6 +745,10 @@ class ProjectTreeDock(BaseDockWidget):
         metrics = QFontMetrics(self.tree.font())
         viewport_width = self.tree.viewport().width()
         for item in self._walk_items():
+            # У библиотек нет бейджей каналов — их подсказки (имя/путь) не
+            # трогаем, чтобы не затирать их пустой строкой.
+            if item.data(0, _LIBRARY_ROOT_ROLE) or item.data(0, _LIBRARY_ROLE):
+                continue
             receive = int(item.data(0, _RECEIVE_ROLE) or 0)
             send = int(item.data(0, _SEND_ROLE) or 0)
             status = item.data(0, _STATUS_ROLE) or STATUS_IDLE
@@ -626,22 +768,153 @@ class ProjectTreeDock(BaseDockWidget):
                 item.setToolTip(0, _badge_tooltip(receive, send, status))
 
     def _on_folder_expanded(self, item: QTreeWidgetItem) -> None:
-        self._expanded_folders.add(item.data(0, _FOLDER_ROLE))
+        if item.data(0, _LIBRARY_ROOT_ROLE):
+            self._libraries_expanded = True
+            return
+        folder = item.data(0, _FOLDER_ROLE)
+        if folder is not None:
+            self._expanded_folders.add(folder)
 
     def _on_folder_collapsed(self, item: QTreeWidgetItem) -> None:
-        self._expanded_folders.discard(item.data(0, _FOLDER_ROLE))
+        if item.data(0, _LIBRARY_ROOT_ROLE):
+            self._libraries_expanded = False
+            return
+        folder = item.data(0, _FOLDER_ROLE)
+        if folder is not None:
+            self._expanded_folders.discard(folder)
 
     def _on_item_double_clicked(self, item: QTreeWidgetItem, _column: int) -> None:
+        if item.data(0, _LIBRARY_ROOT_ROLE) or item.data(0, _FOLDER_ROLE) is not None:
+            return
+        if item.data(0, _LIBRARY_ROLE):
+            name = item.data(0, Qt.ItemDataRole.UserRole)
+            if name:
+                self.libraryOpenRequested.emit(str(name))
+            return
         filename = item.data(0, Qt.ItemDataRole.UserRole)
         if filename:
             self.fileActivated.emit(filename)
+
+    @staticmethod
+    def _library_file_name(item) -> str | None:
+        if item is None or not item.data(0, _LIBRARY_ROLE):
+            return None
+        name = item.data(0, Qt.ItemDataRole.UserRole)
+        return str(name) if name else None
+
+    @staticmethod
+    def _project_folder_path(item) -> str | None:
+        """Путь папки проекта (включая '' для корня) или None, если узел не
+        папка проекта (в т.ч. библиотека)."""
+        if item is None:
+            return None
+        if item.data(0, _LIBRARY_ROOT_ROLE) or item.data(0, _LIBRARY_ROLE):
+            return None
+        folder = item.data(0, _FOLDER_ROLE)
+        return str(folder) if folder is not None else None
+
+    @staticmethod
+    def _project_file_name(item) -> str | None:
+        if item is None:
+            return None
+        if item.data(0, _LIBRARY_ROOT_ROLE) or item.data(0, _LIBRARY_ROLE):
+            return None
+        if item.data(0, _FOLDER_ROLE) is not None:
+            return None
+        filename = item.data(0, Qt.ItemDataRole.UserRole)
+        return str(filename) if filename else None
+
+    @staticmethod
+    def _parent_folder(filename: str) -> str:
+        return filename.rsplit("/", 1)[0] if "/" in filename else ""
+
+    def _on_drop_requested(self, source_item, target_item) -> None:
+        """Перемещение файла drag & drop: эмитит сигнал, по которому
+        MainWindow выполняет фактическое перемещение и перерисовку дерева."""
+        if source_item is None or target_item is None:
+            return
+        if source_item.data(0, _LIBRARY_ROOT_ROLE):
+            return  # корень библиотек не перетаскиваем
+        library_name = self._library_file_name(source_item)
+        if library_name is not None:
+            if target_item.data(0, _LIBRARY_ROOT_ROLE) or target_item.data(0, _LIBRARY_ROLE):
+                return  # библиотека -> библиотеки: без изменений
+            target_folder = self._project_folder_path(target_item)
+            if target_folder is None:
+                target_filename = self._project_file_name(target_item)
+                if target_filename is None:
+                    return
+                target_folder = self._parent_folder(target_filename)
+            self.libraryToProjectRequested.emit(library_name, target_folder)
+            return
+
+        filename = self._project_file_name(source_item)
+        if filename is None:
+            return  # папка проекта / корень / неизвестный узел
+
+        if target_item.data(0, _LIBRARY_ROOT_ROLE) or target_item.data(0, _LIBRARY_ROLE):
+            self.fileToLibraryRequested.emit(filename)
+            return
+        target_folder = self._project_folder_path(target_item)
+        if target_folder is None:
+            target_filename = self._project_file_name(target_item)
+            if target_filename is None:
+                return
+            target_folder = self._parent_folder(target_filename)
+        if target_folder == self._parent_folder(filename):
+            return  # уже в этой папке — ничего не делаем
+        self.fileMoveRequested.emit(filename, target_folder)
 
     def _on_context_menu(self, position) -> None:
         item = self.tree.itemAt(position)
         filename = item.data(0, Qt.ItemDataRole.UserRole) if item else None
         folder = item.data(0, _FOLDER_ROLE) if item else None
+        is_library_root = bool(item and item.data(0, _LIBRARY_ROOT_ROLE))
+        is_library_file = bool(item and item.data(0, _LIBRARY_ROLE))
         if item is not None:
             self.tree.setCurrentItem(item)
+
+        menu = QMenu(self.tree)
+
+        if is_library_root:
+            create_action = menu.addAction(app_icon("add"), t("libraries.create"))
+            create_action.triggered.connect(self.libraryCreateRequested.emit)
+            menu.addSeparator()
+            explorer_action = menu.addAction(t("project_tree.open_in_explorer"))
+            explorer_action.triggered.connect(
+                lambda: self.openInExplorerRequested.emit("library_folder", ""))
+            copy_action = menu.addAction(t("project_tree.copy_path"))
+            copy_action.triggered.connect(
+                lambda: self.copyPathRequested.emit("library_folder", ""))
+            menu.exec(self.tree.viewport().mapToGlobal(position))
+            return
+
+        if is_library_file:
+            name = str(filename) if filename else ""
+            open_action = menu.addAction(t("libraries.open"))
+            open_action.triggered.connect(
+                lambda: self.libraryOpenRequested.emit(name))
+            apply_action = menu.addAction(t("libraries.apply"))
+            apply_action.triggered.connect(
+                lambda: self.libraryApplyRequested.emit(name))
+            disable_action = menu.addAction(t("libraries.disable"))
+            disable_action.triggered.connect(
+                lambda: self.libraryDisableRequested.emit(name))
+            rename_action = menu.addAction(t("libraries.rename"))
+            rename_action.triggered.connect(
+                lambda: self.libraryRenameRequested.emit(name))
+            delete_action = menu.addAction(app_icon("delete"), t("libraries.delete"))
+            delete_action.triggered.connect(
+                lambda: self.libraryDeleteRequested.emit(name))
+            menu.addSeparator()
+            explorer_action = menu.addAction(t("project_tree.open_in_explorer"))
+            explorer_action.triggered.connect(
+                lambda: self.openInExplorerRequested.emit("library_file", name))
+            copy_action = menu.addAction(t("project_tree.copy_path"))
+            copy_action.triggered.connect(
+                lambda: self.copyPathRequested.emit("library_file", name))
+            menu.exec(self.tree.viewport().mapToGlobal(position))
+            return
 
         # «Добавить» попадает в кликнутую папку; на файле — в папку этого
         # файла (новый файл обычно создают рядом с текущим); на корне и
@@ -653,7 +926,6 @@ class ProjectTreeDock(BaseDockWidget):
         else:
             add_target = ""
 
-        menu = QMenu(self.tree)
         add_menu = menu.addMenu(app_icon("add"), t("project_tree.add_file"))
         add_menu.addAction(t("project_tree.add_lua")).triggered.connect(
             lambda: self.luaAddRequested.emit(add_target))
@@ -668,11 +940,25 @@ class ProjectTreeDock(BaseDockWidget):
                 lambda: self.fileRenameRequested.emit(filename))
             delete_action = menu.addAction(app_icon("delete"), t("project_tree.delete"))
             delete_action.triggered.connect(lambda: self.fileRemoveRequested.emit(filename))
+            menu.addSeparator()
+            explorer_action = menu.addAction(t("project_tree.open_in_explorer"))
+            explorer_action.triggered.connect(
+                lambda: self.openInExplorerRequested.emit("project_file", filename))
+            copy_action = menu.addAction(t("project_tree.copy_path"))
+            copy_action.triggered.connect(
+                lambda: self.copyPathRequested.emit("project_file", filename))
         elif folder is not None:
             menu.addAction(t("project_tree.rename")).triggered.connect(
                 lambda: self.folderRenameRequested.emit(folder))
             delete_action = menu.addAction(app_icon("delete"), t("project_tree.delete"))
             delete_action.triggered.connect(lambda: self.folderRemoveRequested.emit(folder))
+            menu.addSeparator()
+            explorer_action = menu.addAction(t("project_tree.open_in_explorer"))
+            explorer_action.triggered.connect(
+                lambda: self.openInExplorerRequested.emit("project_folder", str(folder)))
+            copy_action = menu.addAction(t("project_tree.copy_path"))
+            copy_action.triggered.connect(
+                lambda: self.copyPathRequested.emit("project_folder", str(folder)))
         menu.exec(self.tree.viewport().mapToGlobal(position))
 
     @staticmethod

@@ -929,69 +929,397 @@ class TestMonitorPanelAndMultiMonitor:
         assert len(texts) == len(set(texts))
 
 
-class TestSettingsMenu:
-    def test_settings_button_and_menu_exist(self, main_window, qapp):
+class TestSettingsInFileMenu:
+    def test_settings_action_in_file_menu_and_no_toolbar_button(self, main_window):
         from src.i18n import t
 
-        main_window.show()
-        qapp.processEvents()
-        assert main_window.settings_button.objectName() == "settingsButton"
-        assert main_window.settings_button.menu() is main_window.settings_menu
-        assert main_window.settings_button.toolTip() == t("menu.tooltip.settings")
-        assert main_window.settings_button.isVisible()
-        assert main_window.settings_menu.objectName() == "settingsMenu"
-        assert main_window.language_menu is not None
-        assert set(main_window._language_actions) == {"ru", "en"}
-        assert main_window.appearance_action.text() == t("menu.settings.appearance")
-        assert main_window.highlight_action.text() == t("menu.settings.syntax")
-        assert main_window.check_updates_action.text() == t("menu.settings.check_updates")
+        texts = [action.text() for action in main_window.file_menu.actions()]
+        assert t("menu.settings") in texts
+        assert main_window.settings_action in main_window.file_menu.actions()
+        assert not hasattr(main_window, "settings_button")
+        assert not hasattr(main_window, "settings_menu")
+        assert main_window.settings_action.shortcut().toString() == "Ctrl+,"
 
-    def test_language_theme_highlight_moved_out_of_old_menus(self, main_window):
+    def test_settings_action_opens_separate_dialog(self, main_window, monkeypatch):
+        import src.ui.main_window as main_window_mod
+        from PyQt6.QtWidgets import QApplication
+
+        calls = []
+        changelog_calls = []
+        monkeypatch.setattr(main_window, "_show_changelog", lambda: changelog_calls.append(True))
+
+        class FakeSignal:
+            def __init__(self):
+                self.slots = []
+
+            def connect(self, slot):
+                self.slots.append(slot)
+
+            def emit(self, *args):
+                for slot in list(self.slots):
+                    slot(*args)
+
+        class FakeSettingsDialog:
+            last = None
+
+            def __init__(self, app, highlighter, console_dock, shortcut_manager, parent):
+                calls.append((app, highlighter, console_dock, shortcut_manager, parent))
+                self.languageChanged = FakeSignal()
+                self.checkUpdatesRequested = FakeSignal()
+                self.showChangelogRequested = FakeSignal()
+                self.exec_called = False
+                FakeSettingsDialog.last = self
+
+            def exec(self):
+                self.exec_called = True
+                return 0
+
+        monkeypatch.setattr(main_window_mod, "SettingsDialog", FakeSettingsDialog)
+        main_window.settings_action.trigger()
+        assert calls
+        assert calls[0][0] is QApplication.instance()
+        assert calls[0][1] is main_window.editor_dock.highlighter
+        assert calls[0][2] is main_window.console_dock
+        assert calls[0][3] is main_window.shortcut_manager
+        assert calls[0][4] is main_window
+        dialog = FakeSettingsDialog.last
+        assert dialog.exec_called
+        updates = []
+        monkeypatch.setattr(main_window, "_check_for_updates", lambda manual=False: updates.append(manual))
+        dialog.checkUpdatesRequested.emit()
+        assert updates == [True]
+        dialog.showChangelogRequested.emit()
+        assert changelog_calls == [True]
+        language_calls = []
+        monkeypatch.setattr(main_window_mod, "set_language", lambda code: language_calls.append(code))
+        monkeypatch.setattr(main_window_mod.QMessageBox, "information", lambda *a, **k: None)
+        dialog.languageChanged.emit("en")
+        assert language_calls == ["en"]
+
+
+class TestHotkeysIntegration:
+    def test_file_shortcuts_are_bound(self, main_window):
+        from PyQt6.QtGui import QKeySequence
+
+        manager = main_window.shortcut_manager
+        assert manager.sequence("file.save_file").toString() == QKeySequence("Ctrl+S").toString()
+        assert main_window.save_file_action.shortcut().toString() == QKeySequence("Ctrl+S").toString()
+        assert main_window.save_project_action.shortcut().toString() == QKeySequence("Ctrl+Shift+S").toString()
+        assert main_window.new_project_action.shortcut().toString() == QKeySequence("Ctrl+N").toString()
+        assert main_window.open_project_action.shortcut().toString() == QKeySequence("Ctrl+O").toString()
+        assert main_window.close_tab_action.shortcut().toString() == QKeySequence("Ctrl+W").toString()
+        assert main_window.settings_action.shortcut().toString() == QKeySequence("Ctrl+,").toString()
+        assert manager.sequence("view.toggle_project_tree").toString() == QKeySequence("Ctrl+B").toString()
+        assert main_window.project_tree_dock.toggleViewAction().shortcut().toString() == QKeySequence("Ctrl+B").toString()
+
+    def test_editor_shortcuts_are_bound_and_configurable(self, main_window):
+        from PyQt6.QtGui import QKeySequence, QShortcut
+
+        manager = main_window.shortcut_manager
+        assert manager.sequence("editor.find").toString() == QKeySequence("Ctrl+F").toString()
+        assert manager.sequence("editor.toggle_comment").toString() == QKeySequence("Ctrl+/").toString()
+        assert manager.sequence("editor.duplicate_line_down").toString() == QKeySequence("Shift+Alt+Down").toString()
+        assert manager.sequence("editor.delete_line").toString() == QKeySequence("Ctrl+Shift+K").toString()
+        assert manager.sequence("editor.go_to_line").toString() == QKeySequence("Ctrl+G").toString()
+        new_sequence = QKeySequence("Ctrl+Alt+Slash")
+        manager.set_sequence("editor.toggle_comment", new_sequence)
+        shortcuts = main_window.editor_dock.editor.findChildren(QShortcut)
+        keys = {shortcut.key().toString() for shortcut in shortcuts}
+        assert new_sequence.toString() in keys
+        assert QKeySequence("Ctrl+/").toString() not in keys
+        manager.reset_defaults()
+        assert manager.sequence("editor.toggle_comment").toString() == QKeySequence("Ctrl+/").toString()
+
+
+class TestChangelogStartup:
+    def test_show_changelog_if_needed_shows_once(self, main_window, monkeypatch):
+        import src.ui.main_window as main_window_mod
+        from src.ui.main_window import LAST_SEEN_VERSION_SETTING
+        from src.ui.settings import get_settings
+        from src.version import APP_VERSION
+
+        calls = []
+
+        class FakeDialog:
+            def __init__(self, version, changes, parent=None):
+                calls.append((version, changes, parent))
+
+            def exec(self):
+                return 0
+
+        monkeypatch.setattr(main_window_mod, "ChangelogDialog", FakeDialog)
+        assert main_window.show_changelog_if_needed() is True
+        assert calls and calls[0][0] == APP_VERSION
+        assert calls[0][1]
+        assert get_settings().value(LAST_SEEN_VERSION_SETTING) == APP_VERSION
+        assert main_window.show_changelog_if_needed() is False
+        assert len(calls) == 1
+
+    def test_show_changelog_if_needed_from_previous_version(self, main_window, monkeypatch):
+        import src.ui.main_window as main_window_mod
+        from src.ui.main_window import LAST_SEEN_VERSION_SETTING
+        from src.ui.settings import get_settings
+        from src.version import APP_VERSION
+
+        calls = []
+
+        class FakeDialog:
+            def __init__(self, version, changes, parent=None):
+                calls.append((version, changes, parent))
+
+            def exec(self):
+                return 0
+
+        monkeypatch.setattr(main_window_mod, "ChangelogDialog", FakeDialog)
+        get_settings().setValue(LAST_SEEN_VERSION_SETTING, "1.2.0")
+        assert main_window.show_changelog_if_needed() is True
+        assert calls and calls[0][0] == APP_VERSION
+        versions = [version for version, _lines in calls[0][1]]
+        assert APP_VERSION in versions
+
+    def test_show_changelog_button_opens_dialog(self, main_window, monkeypatch):
+        import src.ui.main_window as main_window_mod
+        from src.version import APP_VERSION
+
+        calls = []
+
+        class FakeDialog:
+            def __init__(self, version, changes, parent=None):
+                calls.append((version, changes, parent))
+
+            def exec(self):
+                return 0
+
+        monkeypatch.setattr(main_window_mod, "ChangelogDialog", FakeDialog)
+        main_window._show_changelog()
+        assert calls and calls[0][0] == APP_VERSION
+        assert calls[0][1]
+
+    def test_main_shows_changelog_after_window_show(self):
+        from pathlib import Path
+
+        source = (Path(__file__).resolve().parent.parent / "main.py").read_text(encoding="utf-8")
+        assert "window.show_changelog_if_needed()" in source
+        assert source.index("window.show()") < source.index("window.show_changelog_if_needed()")
+        assert source.index("window.show_changelog_if_needed()") < source.index("window.start_update_check()")
+
+
+class TestLibrariesInProjectTree:
+    @pytest.fixture(autouse=True)
+    def _empty_libraries(self, main_window):
+        from src.lua import libraries
+
+        for path in libraries.LIBRARIES_DIR.glob("*.lua"):
+            path.unlink()
+
+    def test_libraries_dock_removed_and_tree_has_libraries_folder(self, main_window):
         from src.i18n import t
+        from src.lua import libraries
 
-        file_texts = [action.text() for action in main_window.file_menu.actions()]
-        view_texts = [action.text() for action in main_window.view_menu.actions()]
-        assert t("menu.settings") not in file_texts
-        assert t("menu.view.themes") not in view_texts
-        assert t("menu.view.appearance") not in view_texts
-        assert t("menu.view.syntax") not in view_texts
-        assert t("menu.view.reset_layout") in view_texts
+        assert not hasattr(main_window, "libraries_dock")
+        assert main_window.project_tree_dock._libraries == libraries.list_libraries()
+        assert main_window.project_tree_dock.tree.topLevelItemCount() == 2
+        libraries_root = main_window.project_tree_dock.tree.topLevelItem(1)
+        assert libraries_root.text(0) == t("project_tree.libraries")
 
-    def test_settings_menu_actions_open_dialogs(self, main_window, monkeypatch):
+    def test_library_create_refreshes_tree_and_opens(self, main_window, dialog_stubs):
+        from src.lua import libraries
+
+        dialog_stubs.text_input = ("my_lib", True)
+        main_window._on_library_create_requested()
+        assert libraries.list_libraries() == ["my_lib"]
+        assert main_window.current_file_name == "my_lib"
+        assert "my_lib" in main_window._library_tabs
+        assert "my_lib" in main_window._open_tabs
+        assert main_window.project_tree_dock._libraries == ["my_lib"]
+
+    def test_library_rename_updates_tree_and_tabs(self, main_window, dialog_stubs):
+        from src.lua import libraries
+
+        libraries.create_library("old", "function f() end\n")
+        main_window._refresh_project_tree()
+        main_window._open_library("old")
+        dialog_stubs.text_input = ("new", True)
+        main_window._on_library_rename_requested("old")
+        assert libraries.list_libraries() == ["new"]
+        assert main_window.current_file_name == "new"
+        assert "new" in main_window._library_tabs
+        assert "new" in main_window._open_tabs
+        assert main_window.project_tree_dock._libraries == ["new"]
+
+    def test_library_delete_removes_tree_node_and_tab(self, main_window, dialog_stubs):
+        from PyQt6.QtWidgets import QMessageBox
+        from src.lua import libraries
+
+        libraries.create_library("lib", "function f() end\n")
+        main_window._refresh_project_tree()
+        main_window._open_library("lib")
+        dialog_stubs.question_answer = QMessageBox.StandardButton.Yes
+        main_window._on_library_delete_requested("lib")
+        assert libraries.list_libraries() == []
+        assert "lib" not in main_window._open_tabs
+        assert "lib" not in main_window._library_tabs
+        assert main_window.project_tree_dock._libraries == []
+
+    def test_library_open_from_tree(self, main_window):
+        from src.lua import libraries
+
+        libraries.create_library("lib", "function f() end\n")
+        main_window._refresh_project_tree()
+        main_window._on_library_open_requested("lib")
+        assert main_window.current_file_name == "lib"
+        assert "lib" in main_window._library_tabs
+
+
+class TestFileMoves:
+    @pytest.fixture(autouse=True)
+    def _empty_libraries(self, main_window):
+        from src.lua import libraries
+
+        for path in libraries.LIBRARIES_DIR.glob("*.lua"):
+            path.unlink()
+
+    def _open_project(self, main_window, tmp_path, files=None):
+        path = tmp_path / "move"
+        (path / "sub").mkdir(parents=True, exist_ok=True)
+        path = make_project_dir(
+            path,
+            files=files or {"main.lua": "function onTick() end\n", "sub/helper.lua": "-- helper\n"},
+        )
+        assert main_window._open_project_path(path)
+        return path
+
+    def test_move_project_file_to_folder(self, main_window, tmp_path):
+        path = self._open_project(main_window, tmp_path)
+        main_window._move_project_file_to_folder("main.lua", "sub")
+        assert "sub/main.lua" in main_window.project.files
+        assert "main.lua" not in main_window.project.files
+        assert (path / "sub" / "main.lua").exists()
+        assert not (path / "main.lua").exists()
+        assert main_window.current_file_name == "sub/main.lua"
+        assert "sub/main.lua" in main_window._open_tabs
+        assert main_window.project_tree_dock._file_items.get("sub/main.lua") is not None
+
+    def test_move_project_file_to_libraries(self, main_window, tmp_path):
+        from src.lua import libraries
+
+        path = self._open_project(main_window, tmp_path, files={"main.lua": "function onTick() end\n"})
+        main_window._move_project_file_to_libraries("main.lua")
+        assert libraries.list_libraries() == ["main"]
+        assert libraries.read_library("main") == "function onTick() end\n"
+        assert "main.lua" not in main_window.project.files
+        assert not (path / "main.lua").exists()
+        assert main_window.current_file_name == "main"
+        assert "main" in main_window._library_tabs
+        assert "main" in main_window._open_tabs
+        assert main_window.project_tree_dock._libraries == ["main"]
+
+    def test_move_library_to_project_folder(self, main_window, tmp_path):
+        from src.lua import libraries
+
+        path = self._open_project(main_window, tmp_path, files={"main.lua": "function onTick() end\n"})
+        libraries.create_library("lib", "function f() end\n")
+        main_window._refresh_project_tree()
+        main_window._open_library("lib")
+        main_window._move_library_to_project_folder("lib", "sub")
+        assert "sub/lib.lua" in main_window.project.files
+        assert (path / "sub" / "lib.lua").exists()
+        assert libraries.list_libraries() == []
+        assert main_window.current_file_name == "sub/lib.lua"
+        assert "sub/lib.lua" in main_window._open_tabs
+        assert "lib" not in main_window._library_tabs
+        assert main_window.project_tree_dock._libraries == []
+
+    def test_move_project_file_to_libraries_duplicate_warns(self, main_window, tmp_path, dialog_stubs):
+        from src.lua import libraries
+
+        self._open_project(main_window, tmp_path, files={"dup_lib.lua": "function onTick() end\n"})
+        libraries.create_library("dup_lib", "function other() end\n")
+        main_window._move_project_file_to_libraries("dup_lib.lua")
+        assert dialog_stubs.messages
+        assert "dup_lib.lua" in main_window.project.files
+        assert libraries.read_library("dup_lib") == "function other() end\n"
+
+    def test_move_library_to_project_duplicate_warns(self, main_window, tmp_path, dialog_stubs):
+        from src.lua import libraries
+
+        self._open_project(main_window, tmp_path, files={"dup_lib.lua": "function onTick() end\n"})
+        libraries.create_library("dup_lib", "function other() end\n")
+        main_window._move_library_to_project_folder("dup_lib", "")
+        assert dialog_stubs.messages
+        assert libraries.list_libraries() == ["dup_lib"]
+        assert main_window.project.files["dup_lib.lua"] == "function onTick() end\n"
+
+    def test_move_project_file_to_same_folder_is_noop(self, main_window, tmp_path, dialog_stubs):
+        self._open_project(main_window, tmp_path)
+        main_window._move_project_file_to_folder("main.lua", "")
+        assert "main.lua" in main_window.project.files
+        assert dialog_stubs.messages == []
+
+
+class TestOpenInExplorerAndCopyPath:
+    @pytest.fixture(autouse=True)
+    def _empty_libraries(self, main_window):
+        from src.lua import libraries
+
+        for path in libraries.LIBRARIES_DIR.glob("*.lua"):
+            path.unlink()
+
+    def test_resolve_tree_paths(self, main_window, tmp_path):
+        from src.lua import libraries
+
+        path = make_project_dir(tmp_path / "paths", files={"main.lua": "x"})
+        assert main_window._open_project_path(path)
+        libraries.create_library("lib", "function f() end\n")
+        assert main_window._resolve_tree_path("project_file", "main.lua") == path / "main.lua"
+        assert main_window._resolve_tree_path("project_folder", "") == path
+        assert main_window._resolve_tree_path("project_folder", "sub") == path / "sub"
+        assert main_window._resolve_tree_path("library_file", "lib") == libraries.path_for("lib")
+        assert main_window._resolve_tree_path("library_folder", "") == libraries.LIBRARIES_DIR
+
+    def test_copy_path_sets_clipboard(self, main_window, tmp_path):
+        from PyQt6.QtWidgets import QApplication
+        from src.lua import libraries
+
+        path = make_project_dir(tmp_path / "copy", files={"main.lua": "x"})
+        assert main_window._open_project_path(path)
+        libraries.create_library("lib", "function f() end\n")
+        main_window._on_copy_path_requested("project_file", "main.lua")
+        assert QApplication.clipboard().text() == str(path / "main.lua")
+        main_window._on_copy_path_requested("library_file", "lib")
+        assert QApplication.clipboard().text() == str(libraries.path_for("lib"))
+        main_window._on_copy_path_requested("project_folder", "")
+        assert QApplication.clipboard().text() == str(path)
+        main_window._on_copy_path_requested("library_folder", "")
+        assert QApplication.clipboard().text() == str(libraries.LIBRARIES_DIR)
+
+    def test_open_in_explorer_launches_explorer(self, main_window, tmp_path, monkeypatch):
+        import src.ui.main_window as main_window_mod
+        from src.lua import libraries
+
+        path = make_project_dir(tmp_path / "explorer", files={"main.lua": "x"})
+        assert main_window._open_project_path(path)
+        libraries.create_library("lib", "function f() end\n")
+        calls = []
+        monkeypatch.setattr(main_window_mod.os, "name", "nt")
+        monkeypatch.setattr(main_window_mod.subprocess, "Popen", lambda args: calls.append(args))
+        main_window._on_open_in_explorer_requested("project_file", "main.lua")
+        main_window._on_open_in_explorer_requested("project_folder", "")
+        main_window._on_open_in_explorer_requested("library_file", "lib")
+        main_window._on_open_in_explorer_requested("library_folder", "")
+        assert calls == [
+            ["explorer", f"/select,{path / 'main.lua'}"],
+            ["explorer", str(path)],
+            ["explorer", f"/select,{libraries.path_for('lib')}"],
+            ["explorer", str(libraries.LIBRARIES_DIR)],
+        ]
+
+    def test_open_in_explorer_unsaved_project_warns(self, main_window, monkeypatch, dialog_stubs):
         import src.ui.main_window as main_window_mod
 
         calls = []
-
-        class FakeThemeDialog:
-            def __init__(self, *args, **kwargs):
-                calls.append("theme")
-
-            def exec(self):
-                return 0
-
-        class FakeHighlightDialog:
-            def __init__(self, *args, **kwargs):
-                calls.append("highlight")
-
-            def exec(self):
-                return 0
-
-        monkeypatch.setattr(main_window_mod, "ThemeSettingsDialog", FakeThemeDialog)
-        monkeypatch.setattr(main_window_mod, "HighlightSettingsDialog", FakeHighlightDialog)
-        main_window.appearance_action.trigger()
-        main_window.highlight_action.trigger()
-        assert calls == ["theme", "highlight"]
-
-    def test_check_updates_action_starts_manual_check(self, main_window, monkeypatch):
-        calls = []
-        monkeypatch.setattr(main_window, "_check_for_updates", lambda manual=False: calls.append(manual))
-        main_window.check_updates_action.trigger()
-        assert calls == [True]
-
-    def test_language_actions_are_checkable_and_current_checked(self, main_window):
-        from src.i18n import get_language
-
-        current = get_language()
-        for code, action in main_window._language_actions.items():
-            assert action.isCheckable()
-            assert action.isChecked() == (code == current)
+        monkeypatch.setattr(main_window_mod.subprocess, "Popen", lambda args: calls.append(args))
+        main_window._on_open_in_explorer_requested("project_file", "main.lua")
+        assert calls == []
+        assert main_window.project.path is None
+        assert dialog_stubs.messages

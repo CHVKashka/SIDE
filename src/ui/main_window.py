@@ -1,16 +1,17 @@
 import json
+import os
+import subprocess
 import threading
 import time
 from pathlib import Path
 
 from PyQt6.QtCore import QEvent, QPoint, QRect, QRectF, QSize, Qt, QTimer, QUrl, pyqtSignal
 from PyQt6.QtGui import (
-    QActionGroup,
+    QAction,
     QColor,
     QCursor,
     QDesktopServices,
     QIcon,
-    QKeySequence,
     QPainter,
     QPainterPath,
     QPen,
@@ -39,12 +40,11 @@ from src.engine.runtime.stormworks_api import SCREEN_HEIGHT, SCREEN_WIDTH
 from src.lua import libraries
 from src.project import recent_projects
 from src import updater
-from src.i18n import available_languages, get_language, set_language, t
+from src.i18n import get_language, set_language, t
 from src.modules.color_picker_dock import ColorPickerDock
 from src.modules.connections_dock import ConnectionsDock
 from src.modules.editor_dock import EditorDock
 from src.modules.input_dock import InputDock
-from src.modules.libraries_dock import LibrariesDock
 from src.modules.log_dock import LogDock
 from src.modules.monitor_dock import MonitorDock
 from src.modules.monitor_panel_dock import MonitorPanelDock
@@ -67,19 +67,24 @@ from src.project.project import (
 from src.tools.elevation import run_elevated_write
 from src.ui.win_native_frame import disable_native_frame, enable_native_frame
 from src.ui.dialogs.api_help_dialog import ApiHelpDialog
+from src.ui.dialogs.changelog_dialog import ChangelogDialog
 from src.ui.dialogs.channel_picker_dialog import ChannelPickerDialog
 from src.ui.dialogs.highlight_settings_dialog import HighlightSettingsDialog
 from src.ui.dialogs.library_settings_dialog import LibrarySettingsDialog
 from src.ui.dialogs.program_help_dialog import ProgramHelpDialog
 from src.ui.dialogs.receive_channel_picker_dialog import ReceiveChannelPickerDialog
+from src.ui.dialogs.settings_dialog import SettingsDialog
 from src.ui.settings import get_settings
+from src.ui.shortcuts import ShortcutManager
 from src.ui.theme.theme_manager import load_active_theme
 from src.ui.dialogs.theme_settings_dialog import ThemeSettingsDialog
 from src.ui.widgets.multi_file_select_button import MultiFileSelectButton
 from src.ui.widgets.window_drag_handle import TitleBarDragHandle
 from src.version import APP_VERSION, GITHUB_URL
+from src import changelog
 
 LIBRARIES_ENABLED_SETTING = "Libraries/enabled"
+LAST_SEEN_VERSION_SETTING = "App/last_seen_version"
 
 
 APP_ICON = Path(__file__).resolve().parent.parent.parent / "Stormworks_IDE.ico"
@@ -96,7 +101,6 @@ ICON_MAXIMIZE = ICONS_DIR / "maximize_24dp_E3E3E3_FILL0_wght400_GRAD0_opsz24.svg
 ICON_RESTORE = ICONS_DIR / "restore_24dp_E3E3E3_FILL0_wght400_GRAD0_opsz24.svg"
 ICON_CLOSE_WINDOW = ICONS_DIR / "close_24dp_E3E3E3_FILL0_wght400_GRAD0_opsz24.svg"
 ICON_DOWNLOAD = ICONS_DIR / "download_24dp_E3E3E3_FILL0_wght400_GRAD0_opsz24.svg"
-ICON_SETTINGS = ICONS_DIR / "settings_24dp_E3E3E3_FILL0_wght400_GRAD0_opsz24.svg"
 
 # Бейдж версии в тулбаре и кнопка обновления (см. _setup_version_badge).
 VERSION_BADGE_WIDTH = 70
@@ -283,6 +287,7 @@ class MainWindow(QMainWindow):
         self._monitor_dock_by_id: dict[str, MonitorDock] = {}
         self.monitor_dock: MonitorDock | None = None
 
+        self.shortcut_manager = ShortcutManager(self)
         self._setup_toolbar()
         # Глобально — доки занимают всю площадь окна вплотную к краям, так
         # что клик у самой границы окна получил бы дочерний виджет дока,
@@ -290,6 +295,7 @@ class MainWindow(QMainWindow):
         # от того, какой виджет там визуально оказался (см. eventFilter).
         QApplication.instance().installEventFilter(self)
         self._setup_docks()
+        self._setup_shortcuts()
         self._load_initial_project()
 
         # Нативная рамка Windows (Aero Snap при перетаскивании + ресайв краёв
@@ -297,11 +303,6 @@ class MainWindow(QMainWindow):
         # см. showEvent и src.ui.win_native_frame. Пока не включена (не
         # Windows/offscreen), работает ручной ресайв из eventFilter.
         self._native_frame_applied = False
-        # Ctrl+B — показать/скрыть дерево проекта (как боковую панель в
-        # браузерных IDE). Действие уже есть в меню "Вид" (toggleViewAction
-        # дока, см. _register_dock) — ярлык на нём работает во всём окне.
-        self.project_tree_dock.toggleViewAction().setShortcut(QKeySequence("Ctrl+B"))
-
         # Автообновление файлов, изменённых внешним редактором: раз в секунду
         # сверяем папку проекта с памятью (см. _scan_external_changes).
         self._disk_state: dict[str, tuple[int, int]] = {}
@@ -310,7 +311,7 @@ class MainWindow(QMainWindow):
         self._external_scan_timer.timeout.connect(self._scan_external_changes)
         self._external_scan_timer.start()
 
-        self._refresh_libraries_dock()
+        self._refresh_project_tree()
         self._refresh_library_completions_and_highlight()
 
     def _setup_toolbar(self) -> None:
@@ -332,7 +333,6 @@ class MainWindow(QMainWindow):
         self._setup_file_menu()
         self._setup_view_menu()
         self._setup_help_menu()
-        self._setup_settings_menu()
 
         # "Вид"/"Справка" изначально скрыты — появляются только пока раскрыта
         # вкладка "Файл" (см. _expand_file_tab/_collapse_file_tab). Видимость
@@ -353,10 +353,14 @@ class MainWindow(QMainWindow):
     def _setup_file_menu(self) -> None:
         self.file_menu = file_menu = QMenu(t("menu.file"), self)
 
-        new_project_action = file_menu.addAction(t("menu.new_project"))
+        self.new_project_action = new_project_action = file_menu.addAction(t("menu.new_project"))
         new_project_action.triggered.connect(self._new_project)
-        open_project_action = file_menu.addAction(t("menu.open_project"))
+        self.addAction(new_project_action)
+        self.shortcut_manager.bind_action("file.new_project", new_project_action)
+        self.open_project_action = open_project_action = file_menu.addAction(t("menu.open_project"))
         open_project_action.triggered.connect(self._open_project)
+        self.addAction(open_project_action)
+        self.shortcut_manager.bind_action("file.open_project", open_project_action)
 
         self.recent_menu = file_menu.addMenu(t("menu.recent"))
         file_menu.aboutToShow.connect(self._refresh_recent_menu)
@@ -368,28 +372,52 @@ class MainWindow(QMainWindow):
         # также добавлены напрямую в окно (self.addAction), а не только в
         # это меню — иначе горячие клавиши не работали бы, пока меню закрыто:
         # меню открывается только из кнопки на тулбаре, а не через QMenuBar.
-        save_file_action = file_menu.addAction(t("menu.save_file"))
-        save_file_action.setShortcut(QKeySequence.StandardKey.Save)
+        self.save_file_action = save_file_action = file_menu.addAction(t("menu.save_file"))
         save_file_action.triggered.connect(self._save_current_file)
         self.addAction(save_file_action)
+        self.shortcut_manager.bind_action("file.save_file", save_file_action)
 
-        save_project_action = file_menu.addAction(t("menu.save_project"))
-        save_project_action.setShortcut(QKeySequence("Ctrl+Shift+S"))
+        self.save_project_action = save_project_action = file_menu.addAction(t("menu.save_project"))
         save_project_action.triggered.connect(self._save_project)
         self.addAction(save_project_action)
+        self.shortcut_manager.bind_action("file.save_project", save_project_action)
 
-        save_as_action = file_menu.addAction(t("menu.save_as"))
+        self.save_as_action = save_as_action = file_menu.addAction(t("menu.save_as"))
         save_as_action.triggered.connect(self._save_file_as)
+        self.addAction(save_as_action)
+        self.shortcut_manager.bind_action("file.save_as", save_as_action)
 
         file_menu.addSeparator()
 
-        add_file_action = file_menu.addAction(t("menu.add_file_to_project"))
+        self.add_file_action = add_file_action = file_menu.addAction(t("menu.add_file_to_project"))
         add_file_action.triggered.connect(self._add_file_to_project)
+        self.addAction(add_file_action)
+        self.shortcut_manager.bind_action("file.add_file", add_file_action)
+
+        file_menu.addSeparator()
+
+        self.settings_action = settings_action = file_menu.addAction(t("menu.settings"))
+        settings_action.triggered.connect(self._open_settings)
+        self.addAction(settings_action)
+        self.shortcut_manager.bind_action("view.settings", settings_action)
 
         file_menu.addSeparator()
 
         exit_action = file_menu.addAction(t("menu.exit"))
         exit_action.triggered.connect(self.close)
+
+        self.close_tab_action = QAction(t("menu.close_tab"), self)
+        self.close_tab_action.triggered.connect(self._close_current_tab)
+        self.addAction(self.close_tab_action)
+        self.shortcut_manager.bind_action("file.close_tab", self.close_tab_action)
+        self.next_tab_action = QAction(t("menu.next_tab"), self)
+        self.next_tab_action.triggered.connect(self._next_tab)
+        self.addAction(self.next_tab_action)
+        self.shortcut_manager.bind_action("file.next_tab", self.next_tab_action)
+        self.prev_tab_action = QAction(t("menu.prev_tab"), self)
+        self.prev_tab_action.triggered.connect(self._prev_tab)
+        self.addAction(self.prev_tab_action)
+        self.shortcut_manager.bind_action("file.prev_tab", self.prev_tab_action)
 
         # "Файл" — единственная вкладка, видимая изначально: только иконка,
         # без выпадающего меню. Клик по ней раскрывает панель (см.
@@ -409,20 +437,16 @@ class MainWindow(QMainWindow):
     def _setup_view_menu(self) -> None:
         self.view_menu = QMenu(t("menu.view"), self)
 
-        reset_layout_action = self.view_menu.addAction(t("menu.view.reset_layout"))
+        self.reset_layout_action = reset_layout_action = self.view_menu.addAction(t("menu.view.reset_layout"))
         reset_layout_action.triggered.connect(self._restore_standard_layout)
+        self.addAction(reset_layout_action)
+        self.shortcut_manager.bind_action("view.reset_layout", reset_layout_action)
 
         self.view_button = view_button = QToolButton(self.toolbar)
         view_button.setText(t("menu.view"))
         view_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         view_button.setMenu(self.view_menu)
         self.view_action = self.toolbar.addWidget(view_button)
-
-    def _on_language_selected(self, action) -> None:
-        code = str(action.data())
-        if code != get_language():
-            set_language(code)
-            QMessageBox.information(self, t("menu.settings.language"), t("msg.language.restart"))
 
     def _setup_help_menu(self) -> None:
         self.help_menu = help_menu = QMenu(t("menu.help"), self)
@@ -443,49 +467,6 @@ class MainWindow(QMainWindow):
         help_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         help_button.setMenu(help_menu)
         self.help_action = self.toolbar.addWidget(help_button)
-
-    def _setup_settings_menu(self) -> None:
-        """Единое всплывающее меню настроек: язык, внешний вид, подсветка и
-        проверка обновлений. Кнопка-шестерёнка добавляется в тулбар справа
-        (см. _setup_run_controls)."""
-        self.settings_menu = settings_menu = QMenu(t("menu.settings"), self)
-        settings_menu.setObjectName("settingsMenu")
-
-        self.language_menu = language_menu = settings_menu.addMenu(t("menu.settings.language"))
-        self._language_actions: dict[str, object] = {}
-        language_group = QActionGroup(self)
-        language_group.setExclusive(True)
-        current_code = get_language()
-        for lang in available_languages():
-            action = language_menu.addAction(lang["name"])
-            action.setCheckable(True)
-            action.setChecked(lang["code"] == current_code)
-            action.setData(lang["code"])
-            language_group.addAction(action)
-            self._language_actions[lang["code"]] = action
-        language_group.triggered.connect(self._on_language_selected)
-        self.language_group = language_group
-
-        settings_menu.addSeparator()
-
-        self.appearance_action = settings_menu.addAction(t("menu.settings.appearance"))
-        self.appearance_action.triggered.connect(self._open_theme_settings)
-        self.highlight_action = settings_menu.addAction(t("menu.settings.syntax"))
-        self.highlight_action.triggered.connect(self._open_highlight_settings)
-
-        settings_menu.addSeparator()
-
-        self.check_updates_action = settings_menu.addAction(t("menu.settings.check_updates"))
-        self.check_updates_action.triggered.connect(lambda: self._check_for_updates(manual=True))
-
-        self.settings_button = settings_button = QToolButton(self.toolbar)
-        settings_button.setObjectName("settingsButton")
-        settings_button.setIcon(_icon(ICON_SETTINGS))
-        settings_button.setToolTip(t("menu.tooltip.settings"))
-        settings_button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly)
-        settings_button.setFixedSize(_TOOLBAR_ICON_BUTTON_SIZE)
-        settings_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
-        settings_button.setMenu(settings_menu)
 
     def _open_program_help(self) -> None:
         """Открывает окно «Справка → Помощь по программе» — тот же немодальный
@@ -721,6 +702,117 @@ class MainWindow(QMainWindow):
         dialog = ThemeSettingsDialog(QApplication.instance(), self.editor_dock.highlighter, self.console_dock, self)
         dialog.exec()
 
+    def _open_settings(self) -> None:
+        dialog = SettingsDialog(
+            QApplication.instance(),
+            self.editor_dock.highlighter,
+            self.console_dock,
+            self.shortcut_manager,
+            self,
+        )
+        dialog.languageChanged.connect(self._on_settings_language_changed)
+        dialog.checkUpdatesRequested.connect(lambda: self._check_for_updates(manual=True))
+        dialog.showChangelogRequested.connect(self._show_changelog)
+        dialog.exec()
+
+    def _on_settings_language_changed(self, code: str) -> None:
+        if code != get_language():
+            set_language(code)
+            QMessageBox.information(self, t("menu.settings.language"), t("msg.language.restart"))
+
+    def _show_changelog(self) -> None:
+        changes = changelog.changes_for(APP_VERSION, get_language())
+        if not changes:
+            return
+        dialog = ChangelogDialog(APP_VERSION, [(APP_VERSION, changes)], self)
+        dialog.exec()
+
+    def show_changelog_if_needed(self) -> bool:
+        settings = get_settings()
+        last = str(settings.value(LAST_SEEN_VERSION_SETTING, "") or "")
+        if last == APP_VERSION:
+            return False
+        settings.setValue(LAST_SEEN_VERSION_SETTING, APP_VERSION)
+        if last:
+            changes = changelog.changes_between(last, APP_VERSION, get_language())
+        else:
+            changes = [(APP_VERSION, changelog.changes_for(APP_VERSION, get_language()))]
+        changes = [(version, lines) for version, lines in changes if lines]
+        if not changes:
+            return False
+        dialog = ChangelogDialog(APP_VERSION, changes, self)
+        dialog.exec()
+        return True
+
+    def _close_current_tab(self) -> None:
+        if self.current_file_name is not None and self.current_file_name in self._open_tabs:
+            self._close_editor_tab(self.current_file_name)
+
+    def _next_tab(self) -> None:
+        if not self._open_tabs:
+            return
+        index = (
+            self._open_tabs.index(self.current_file_name)
+            if self.current_file_name in self._open_tabs
+            else -1
+        )
+        self._open_tab(self._open_tabs[(index + 1) % len(self._open_tabs)])
+
+    def _prev_tab(self) -> None:
+        if not self._open_tabs:
+            return
+        index = (
+            self._open_tabs.index(self.current_file_name)
+            if self.current_file_name in self._open_tabs
+            else 0
+        )
+        self._open_tab(self._open_tabs[(index - 1) % len(self._open_tabs)])
+
+    def _shortcut_run_start(self) -> None:
+        self.run_button.setChecked(True)
+
+    def _shortcut_run_stop(self) -> None:
+        if self.run_button.isChecked():
+            self.run_button.setChecked(False)
+
+    def _shortcut_run_pause(self) -> None:
+        if self.pause_button.isEnabled():
+            self.pause_button.setChecked(not self.pause_button.isChecked())
+
+    def _setup_shortcuts(self) -> None:
+        self.addAction(self.project_tree_dock.toggleViewAction())
+        self.shortcut_manager.bind_action(
+            "view.toggle_project_tree", self.project_tree_dock.toggleViewAction()
+        )
+        window_context = Qt.ShortcutContext.WindowShortcut
+        self.shortcut_manager.bind_shortcut(
+            "view.check_updates", self, lambda: self._check_for_updates(manual=True), context=window_context
+        )
+        self.shortcut_manager.bind_shortcut(
+            "run.start", self, self._shortcut_run_start, context=window_context
+        )
+        self.shortcut_manager.bind_shortcut(
+            "run.stop", self, self._shortcut_run_stop, context=window_context
+        )
+        self.shortcut_manager.bind_shortcut(
+            "run.pause", self, self._shortcut_run_pause, context=window_context
+        )
+        editor = self.editor_dock.editor
+        self.shortcut_manager.bind_shortcut("editor.find", editor, editor.show_search)
+        self.shortcut_manager.bind_shortcut("editor.find_next", editor, editor.find_next)
+        self.shortcut_manager.bind_shortcut("editor.find_prev", editor, editor.find_prev)
+        self.shortcut_manager.bind_shortcut("editor.go_to_line", editor, editor.go_to_line)
+        self.shortcut_manager.bind_shortcut("editor.toggle_comment", editor, editor.toggle_line_comment)
+        self.shortcut_manager.bind_shortcut("editor.move_line_up", editor, editor.move_line_up)
+        self.shortcut_manager.bind_shortcut("editor.move_line_down", editor, editor.move_line_down)
+        self.shortcut_manager.bind_shortcut("editor.duplicate_line_down", editor, editor.duplicate_line_down)
+        self.shortcut_manager.bind_shortcut("editor.duplicate_line_up", editor, editor.duplicate_line_up)
+        self.shortcut_manager.bind_shortcut("editor.delete_line", editor, editor.delete_line)
+        self.shortcut_manager.bind_shortcut("editor.zoom_in", editor, editor.zoom_in)
+        self.shortcut_manager.bind_shortcut("editor.zoom_out", editor, editor.zoom_out)
+        self.shortcut_manager.bind_shortcut("editor.zoom_reset", editor, editor.reset_zoom)
+        self.shortcut_manager.bind_shortcut("editor.completion", editor, editor.show_completion)
+
     def _setup_run_controls(self) -> None:
         # Слева от счётчика TPS — единый бейдж версии и кнопки обновления.
         self._setup_version_badge()
@@ -812,8 +904,6 @@ class MainWindow(QMainWindow):
         self.run_options_button.setObjectName("runOptionsButton")
         self.run_options_button.setFixedSize(_TOOLBAR_ICON_BUTTON_SIZE)
         self.toolbar.addWidget(self.run_options_button)
-
-        self.toolbar.addWidget(self.settings_button)
 
         self._setup_window_controls()
 
@@ -1325,7 +1415,7 @@ class MainWindow(QMainWindow):
         self._library_dirty = set()
         self._set_editor_text(project.read_file("main.lua"))
         self._reset_file_statuses()
-        self.project_tree_dock.show_project(project)
+        self.project_tree_dock.show_project(project, libraries.list_libraries())
         self._sync_tabs()
         self._update_window_title()
         self._refresh_routing_ui()
@@ -1503,7 +1593,7 @@ class MainWindow(QMainWindow):
         self._library_tabs = set()
         self._library_dirty = set()
         self._set_editor_text(project.read_file("main.lua"))
-        self.project_tree_dock.show_project(project)
+        self.project_tree_dock.show_project(project, libraries.list_libraries())
         self._sync_tabs()
         self._update_window_title()
         self._refresh_routing_ui()
@@ -1523,6 +1613,11 @@ class MainWindow(QMainWindow):
                 QMessageBox.warning(self, t("msg.open_project.title"), t("msg.open_project.failed", error=error))
             return False
 
+        # Старый буфер редактора не должен попасть в новый проект:
+        # _open_file() перед переключением вызывает _flush_current_buffer(),
+        # который пишет текст текущего файла в self.project — если оставить
+        # здесь старое имя файла, оно перезапишет main.lua нового проекта.
+        self.current_file_name = None
         self.project = project
         self.color_picker_dock.set_custom_palette(project.custom_palette)
         self._sync_monitors_from_project(project)
@@ -1531,7 +1626,7 @@ class MainWindow(QMainWindow):
         self.run_options_button.set_value("all")
         recent_projects.add_recent_project(project.path)
         self._reset_file_statuses()
-        self.project_tree_dock.show_project(project)
+        self.project_tree_dock.show_project(project, libraries.list_libraries())
         self._open_tabs = []
         self._library_tabs = set()
         self._library_dirty = set()
@@ -1699,7 +1794,7 @@ class MainWindow(QMainWindow):
 
         self._update_tab_markers()
         if self.project is not None:
-            self.project_tree_dock.refresh(self.project)
+            self._refresh_project_tree()
 
     def _open_file(self, filename: str) -> None:
         if self.project is None:
@@ -1806,7 +1901,7 @@ class MainWindow(QMainWindow):
             self._log_console(t("project.external_removed", name=name))
 
         if tree_changed:
-            self.project_tree_dock.refresh(project)
+            self._refresh_project_tree()
             self._refresh_routing_ui()
 
     def _reload_current_editor_text(self, content: str) -> None:
@@ -1888,7 +1983,7 @@ class MainWindow(QMainWindow):
             return
         if self.current_file_name not in self.project.dirty:
             self.project.dirty.add(self.current_file_name)
-            self.project_tree_dock.refresh(self.project)
+            self._refresh_project_tree()
             self._update_tab_markers()
 
     def _refresh_library_include_highlight(self) -> None:
@@ -2052,7 +2147,7 @@ class MainWindow(QMainWindow):
             return
         self.project.dirty.discard(self.current_file_name)
         recent_projects.add_recent_project(self.project.path)
-        self.project_tree_dock.refresh(self.project)
+        self._refresh_project_tree()
         self._update_tab_markers()
         self._update_window_title()
         self._log_console(t("msg.file_saved", name=self.current_file_name))
@@ -2077,7 +2172,7 @@ class MainWindow(QMainWindow):
             return False
         self.project.dirty.clear()
         recent_projects.add_recent_project(self.project.path)
-        self.project_tree_dock.refresh(self.project)
+        self._refresh_project_tree()
         self._update_tab_markers()
         self._update_window_title()
         self._log_console(t("msg.project_saved"))
@@ -2108,7 +2203,7 @@ class MainWindow(QMainWindow):
         self._library_tabs.discard(self.current_file_name)
         if self.current_file_name not in self._open_tabs:
             self._open_tabs.append(self.current_file_name)
-        self.project_tree_dock.refresh(self.project)
+        self._refresh_project_tree()
         self._sync_tabs()
         self._update_tab_markers()
         self._update_window_title()
@@ -2136,7 +2231,7 @@ class MainWindow(QMainWindow):
             files = [(self.project.path / filename, self.project.files[filename])]
             if not self._write_files_with_elevation(files):
                 self.project.dirty.add(filename)
-        self.project_tree_dock.refresh(self.project)
+        self._refresh_project_tree()
         self._open_file(filename)
 
     def _on_minify_requested(self, minified: str) -> None:
@@ -2161,7 +2256,7 @@ class MainWindow(QMainWindow):
         if not self._write_files_with_elevation(files):
             self.project.dirty.add(target)
         recent_projects.add_recent_project(self.project.path)
-        self.project_tree_dock.refresh(self.project)
+        self._refresh_project_tree()
         self._open_file(target)
         self._log_console(t("msg.minify.created", name=target, used=len(minified)))
 
@@ -2182,7 +2277,7 @@ class MainWindow(QMainWindow):
 
         # метаданные могли измениться — вычищены ссылки на удалённый файл
         self._save_project_metadata()
-        self.project_tree_dock.refresh(self.project)
+        self._refresh_project_tree()
         was_current = filename == self.current_file_name
         if filename in self._open_tabs:
             self._open_tabs.remove(filename)
@@ -2225,11 +2320,175 @@ class MainWindow(QMainWindow):
         self._library_tabs.discard(old_name)  # это файл проекта, а не библиотека
         if self.current_file_name == old_name:
             self.current_file_name = real
-        self.project_tree_dock.refresh(self.project)
+        self._refresh_project_tree()
         self._sync_tabs()
         self._update_window_title()
         self._refresh_routing_ui()
         self._log_console(t("msg.file_renamed", old=old_name, new=real))
+
+    # ---- перемещение файлов в браузере проекта (drag & drop) ----
+    def _move_project_file_to_folder(self, filename: str, target_folder: str) -> None:
+        if self.project is None or filename not in self.project.files:
+            return
+        target_folder = target_folder.strip("/")
+        parent = filename.rsplit("/", 1)[0] if "/" in filename else ""
+        if target_folder == parent:
+            return
+        basename = filename.rsplit("/", 1)[-1]
+        new_name = f"{target_folder}/{basename}" if target_folder else basename
+        if new_name in self.project.files:
+            QMessageBox.warning(self, t("msg.move_file.title"), t("msg.move_file.exists", name=new_name))
+            return
+        self._sync_input_sources_to_project()
+        self._flush_current_buffer()
+        try:
+            real = self.project.rename_file(filename, new_name)
+        except (ValueError, OSError) as error:
+            QMessageBox.warning(self, t("msg.move_file.title"), str(error))
+            return
+        self._save_project_metadata()
+        if filename in self._open_tabs:
+            self._open_tabs[self._open_tabs.index(filename)] = real
+        if self.current_file_name == filename:
+            self.current_file_name = real
+        self._refresh_project_tree()
+        self._sync_tabs()
+        self._update_window_title()
+        self._refresh_routing_ui()
+        self._refresh_channel_values_ui()
+        self._log_console(t("msg.file_moved", old=filename, new=real))
+
+    def _move_project_file_to_libraries(self, filename: str) -> None:
+        if self.project is None or filename not in self.project.files:
+            return
+        library_name = filename.rsplit("/", 1)[-1]
+        if library_name.lower().endswith(".lua"):
+            library_name = library_name[:-4]
+        if library_name in libraries.list_libraries():
+            QMessageBox.warning(
+                self, t("msg.move_file.title"), t("msg.move_file.library_exists", name=library_name)
+            )
+            return
+        self._sync_input_sources_to_project()
+        self._flush_current_buffer()
+        content = self._text_for_project_file(filename)
+        try:
+            real = libraries.create_library(library_name, content)
+        except (ValueError, OSError) as error:
+            QMessageBox.warning(self, t("msg.move_file.title"), str(error))
+            return
+        try:
+            self.project.remove_file(filename)
+        except (ValueError, OSError) as error:
+            libraries.delete_library(real)
+            QMessageBox.warning(self, t("msg.move_file.title"), str(error))
+            return
+        self._save_project_metadata()
+        was_current = filename == self.current_file_name
+        was_open = filename in self._open_tabs
+        if was_open:
+            self._open_tabs[self._open_tabs.index(filename)] = real
+            self._library_tabs.add(real)
+            self._library_dirty.discard(real)
+        if was_current:
+            self.current_file_name = real
+        self._refresh_project_tree()
+        self._sync_tabs()
+        self._update_window_title()
+        self._refresh_routing_ui()
+        self._refresh_library_completions_and_highlight()
+        self._refresh_library_include_highlight()
+        if was_current:
+            self._apply_input_sources_to_project()
+            self._refresh_channel_values_ui()
+        self._log_console(t("msg.file_moved_to_library", name=filename, library=real))
+
+    def _move_library_to_project_folder(self, library_name: str, target_folder: str) -> None:
+        if self.project is None:
+            return
+        target_folder = target_folder.strip("/")
+        try:
+            content = libraries.read_library(library_name)
+        except (OSError, ValueError) as error:
+            QMessageBox.warning(self, t("msg.move_file.title"), str(error))
+            return
+        target_name = f"{target_folder}/{library_name}.lua" if target_folder else f"{library_name}.lua"
+        if target_name in self.project.files:
+            QMessageBox.warning(self, t("msg.move_file.title"), t("msg.move_file.exists", name=target_name))
+            return
+        self._sync_input_sources_to_project()
+        self._flush_current_buffer()
+        self.project.save_file(target_name, content)
+        if self.project.path is not None:
+            if not self._write_files_with_elevation([(self.project.path / target_name, content)]):
+                self.project.files.pop(target_name, None)
+                self.project.dirty.discard(target_name)
+                return
+        else:
+            self.project.dirty.add(target_name)
+        libraries.delete_library(library_name)
+        if library_name in self._enabled_libraries:
+            self._enabled_libraries.discard(library_name)
+            self._save_enabled_libraries()
+        was_current = library_name == self.current_file_name
+        was_open = library_name in self._open_tabs
+        if was_open:
+            self._open_tabs[self._open_tabs.index(library_name)] = target_name
+            self._library_tabs.discard(library_name)
+            self._library_dirty.discard(library_name)
+        if was_current:
+            self.current_file_name = target_name
+        self._save_project_metadata()
+        self._refresh_project_tree()
+        self._sync_tabs()
+        self._update_window_title()
+        self._refresh_routing_ui()
+        self._refresh_library_completions_and_highlight()
+        self._refresh_library_include_highlight()
+        if was_current:
+            self._apply_input_sources_to_project()
+            self._refresh_channel_values_ui()
+        self._log_console(t("msg.library_moved_to_project", library=library_name, name=target_name))
+
+    # ---- Open in explorer / Copy path (контекстное меню дерева) ----
+    def _resolve_tree_path(self, kind: str, name: str) -> Path | None:
+        if kind == "library_file":
+            return libraries.path_for(name)
+        if kind == "library_folder":
+            return libraries.LIBRARIES_DIR
+        if self.project is None or self.project.path is None:
+            return None
+        if kind == "project_file":
+            return self.project.path / name
+        if kind == "project_folder":
+            return self.project.path / name if name else self.project.path
+        return None
+
+    def _on_open_in_explorer_requested(self, kind: str, name: str) -> None:
+        path = self._resolve_tree_path(kind, name)
+        if path is None:
+            QMessageBox.information(self, t("msg.open_in_explorer.title"), t("msg.open_in_explorer.no_path"))
+            return
+        if not path.exists():
+            QMessageBox.warning(
+                self, t("msg.open_in_explorer.title"), t("msg.open_in_explorer.not_found", path=path)
+            )
+            return
+        is_file = kind in ("project_file", "library_file")
+        if os.name == "nt":
+            if is_file:
+                subprocess.Popen(["explorer", f"/select,{path}"])
+            else:
+                subprocess.Popen(["explorer", str(path)])
+        else:
+            QDesktopServices.openUrl(QUrl.fromLocalFile(str(path if not is_file else path.parent)))
+
+    def _on_copy_path_requested(self, kind: str, name: str) -> None:
+        path = self._resolve_tree_path(kind, name)
+        if path is None:
+            QMessageBox.information(self, t("msg.copy_path.title"), t("msg.copy_path.no_path"))
+            return
+        QApplication.clipboard().setText(str(path))
 
     # ---- папки в браузере проекта ----
     def _add_folder_to_project(self, folder: str = "") -> None:
@@ -2250,7 +2509,7 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, t("msg.add_folder.title"), str(error))
             return
 
-        self.project_tree_dock.refresh(self.project)
+        self._refresh_project_tree()
         self._log_console(t("msg.folder_created", name=created))
 
     def _rename_folder_in_project(self, path: str) -> None:
@@ -2275,7 +2534,7 @@ class MainWindow(QMainWindow):
                            for tab in self._open_tabs]
         if self.current_file_name is not None and self.current_file_name.startswith(f"{path}/"):
             self.current_file_name = real + self.current_file_name[len(path):]
-        self.project_tree_dock.refresh(self.project)
+        self._refresh_project_tree()
         self._sync_tabs()
         self._update_tab_markers()
         self._update_window_title()
@@ -2302,7 +2561,7 @@ class MainWindow(QMainWindow):
         for filename in removed:
             if filename in self._open_tabs:
                 self._close_editor_tab(filename, prompt=False)
-        self.project_tree_dock.refresh(self.project)
+        self._refresh_project_tree()
         self._sync_tabs()
         self._refresh_routing_ui()
         self._log_console(t("msg.folder_removed", name=path, count=len(removed)))
@@ -2723,11 +2982,11 @@ class MainWindow(QMainWindow):
         else:
             settings.remove(LIBRARIES_ENABLED_SETTING)
 
-    def _refresh_libraries_dock(self) -> None:
-        """Обновляет список библиотек в доке «Библиотеки» (сам док теперь
-        показывает только названия — галочка видимости переехала в диалог
-        «Настройка библиотек», см. `_on_file_library_settings_requested`)."""
-        self.libraries_dock.show_libraries(libraries.list_libraries())
+    def _refresh_project_tree(self) -> None:
+        """Перерисовывает дерево проекта вместе с зелёной папкой библиотек."""
+        if self.project is None:
+            return
+        self.project_tree_dock.refresh(self.project, libraries.list_libraries())
 
     def _refresh_library_completions_and_highlight(self) -> None:
         """Собирает имена функций всех включённых библиотек и отдаёт их
@@ -2789,7 +3048,7 @@ class MainWindow(QMainWindow):
         if self.current_file_name in self._library_tabs:
             return
         self.project.dirty.add(self.current_file_name)
-        self.project_tree_dock.refresh(self.project)
+        self._refresh_project_tree()
         self._update_tab_markers()
 
     def _on_input_sources_edited(self) -> None:
@@ -2820,7 +3079,7 @@ class MainWindow(QMainWindow):
         except ValueError as error:
             QMessageBox.warning(self, t("msg.new_library.title"), str(error))
             return
-        self._refresh_libraries_dock()
+        self._refresh_project_tree()
         self._open_library(real)
         self._log_console(t("msg.library_created", name=real))
 
@@ -2850,7 +3109,7 @@ class MainWindow(QMainWindow):
             self._library_tabs.add(real)
         if self.current_file_name == old_name:
             self.current_file_name = real
-        self._refresh_libraries_dock()
+        self._refresh_project_tree()
         self._refresh_library_completions_and_highlight()
         self._sync_tabs()
         self._update_window_title()
@@ -2953,7 +3212,7 @@ class MainWindow(QMainWindow):
             return
         if filename not in self.project.dirty:
             self.project.dirty.add(filename)
-            self.project_tree_dock.refresh(self.project)
+            self._refresh_project_tree()
         self._update_tab_markers()
 
     def _on_library_settings_inserted(self, filename: str, name: str, new_text: str, used: list[str]) -> None:
@@ -2973,7 +3232,7 @@ class MainWindow(QMainWindow):
         libraries.delete_library(name)
         self._enabled_libraries.discard(name)
         self._save_enabled_libraries()
-        self._refresh_libraries_dock()
+        self._refresh_project_tree()
         self._refresh_library_completions_and_highlight()
         self._log_console(t("msg.library_deleted", name=name))
 
@@ -3114,14 +3373,17 @@ class MainWindow(QMainWindow):
         project_tree_dock.folderRenameRequested.connect(self._rename_folder_in_project)
         project_tree_dock.folderRemoveRequested.connect(self._remove_folder_from_project)
 
-        libraries_dock = LibrariesDock(self)
-        self.libraries_dock = libraries_dock
-        libraries_dock.libraryCreateRequested.connect(self._on_library_create_requested)
-        libraries_dock.libraryOpenRequested.connect(self._on_library_open_requested)
-        libraries_dock.libraryApplyRequested.connect(self._on_library_apply_requested)
-        libraries_dock.libraryDisableRequested.connect(self._on_library_disable_requested)
-        libraries_dock.libraryRenameRequested.connect(self._on_library_rename_requested)
-        libraries_dock.libraryDeleteRequested.connect(self._on_library_delete_requested)
+        project_tree_dock.libraryOpenRequested.connect(self._on_library_open_requested)
+        project_tree_dock.libraryCreateRequested.connect(self._on_library_create_requested)
+        project_tree_dock.libraryApplyRequested.connect(self._on_library_apply_requested)
+        project_tree_dock.libraryDisableRequested.connect(self._on_library_disable_requested)
+        project_tree_dock.libraryRenameRequested.connect(self._on_library_rename_requested)
+        project_tree_dock.libraryDeleteRequested.connect(self._on_library_delete_requested)
+        project_tree_dock.fileMoveRequested.connect(self._move_project_file_to_folder)
+        project_tree_dock.fileToLibraryRequested.connect(self._move_project_file_to_libraries)
+        project_tree_dock.libraryToProjectRequested.connect(self._move_library_to_project_folder)
+        project_tree_dock.openInExplorerRequested.connect(self._on_open_in_explorer_requested)
+        project_tree_dock.copyPathRequested.connect(self._on_copy_path_requested)
 
         active_theme = load_active_theme()
 
@@ -3178,7 +3440,6 @@ class MainWindow(QMainWindow):
         self._default_dock_state = self.saveState()
 
         self._register_dock(project_tree_dock)
-        self._register_dock(libraries_dock)
         self._register_dock(editor_dock)
         self._register_dock(console_dock)
         self._register_dock(output_dock)
@@ -3231,7 +3492,6 @@ class MainWindow(QMainWindow):
         см. _restore_standard_layout — пересборка с нуля поверх уже
         подвинутых пользователем доков ненадёжна."""
         project_tree_dock = self.project_tree_dock
-        libraries_dock = self.libraries_dock
         editor_dock = self.editor_dock
         console_dock = self.console_dock
         output_dock = self.output_dock
@@ -3242,7 +3502,6 @@ class MainWindow(QMainWindow):
 
         docks = (
             project_tree_dock,
-            libraries_dock,
             editor_dock,
             console_dock,
             output_dock,
@@ -3299,11 +3558,11 @@ class MainWindow(QMainWindow):
         # Верхний ряд: вывод-ввод-связи во вкладках (связи — тоже про сеть
         # каналов между файлами, логично рядом с вводом/выводом), нижний
         # ряд: монитор-цвета во вкладках (подбор цвета — про экран, как и
-        # монитор), левая панель: дерево-библиотеки во вкладках.
+        # монитор), левая панель: дерево проекта (библиотеки — зелёная папка
+        # внутри него).
         self.tabifyDockWidget(input_dock, output_dock)
         self.tabifyDockWidget(input_dock, connections_dock)
         self.tabifyDockWidget(monitor_panel_dock, color_picker_dock)
-        self.tabifyDockWidget(project_tree_dock, libraries_dock)
         input_dock.raise_()
         monitor_panel_dock.raise_()
         project_tree_dock.raise_()
