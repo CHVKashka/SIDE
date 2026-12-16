@@ -2,6 +2,7 @@
 #   .venv\Scripts\python.exe -m pip install -r requirements-dev.txt
 #   .venv\Scripts\python.exe -m pytest
 #   .venv\Scripts\python.exe -m PyInstaller StormworksIDE.spec --noconfirm
+-r requirements.txt
 pytest==9.2.0
 pytest-timeout==2.4.0
 pyinstaller==6.22.3
