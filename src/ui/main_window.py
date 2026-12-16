@@ -697,11 +697,15 @@ class MainWindow(QMainWindow):
         dialog.exec()
 
     def _setup_run_controls(self) -> None:
+        # Слева от счётчика TPS — единый бейдж версии и кнопки обновления.
+        self._setup_version_badge()
+
         # Слева от кнопки запуска — текущая скорость исполнения скрипта
         # (фактически замеренное число тиков в секунду), в скруглённом
         # значке чуть темнее тулбара.
         speed_badge = QWidget(self.toolbar)
         speed_badge.setObjectName("speedBadge")
+        self.speed_badge = speed_badge
         speed_layout = QHBoxLayout(speed_badge)
         speed_layout.setContentsMargins(10, 4, 10, 4)
         self.speed_label = QLabel(t("run.speed_idle"), speed_badge)
@@ -784,7 +788,6 @@ class MainWindow(QMainWindow):
         self.run_options_button.setFixedSize(_TOOLBAR_ICON_BUTTON_SIZE)
         self.toolbar.addWidget(self.run_options_button)
 
-        self._setup_version_badge()
         self._setup_window_controls()
 
         self._network: SimulatorNetwork | None = None
@@ -795,17 +798,14 @@ class MainWindow(QMainWindow):
         self._tick_window_count = 0
 
     def _setup_version_badge(self) -> None:
-        """Бейдж версии справа от кнопки настроек запуска и кнопка «Обновить»,
-        которая показывается вместо него, когда на GitHub есть новый релиз
-        (см. _check_for_updates)."""
-        self.version_badge = QLabel(f"v{APP_VERSION}", self.toolbar)
-        self.version_badge.setObjectName("versionBadge")
-        self.version_badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
-        self.version_badge.setFixedSize(VERSION_BADGE_WIDTH, VERSION_BADGE_HEIGHT)
-        self.version_badge.setToolTip(t("version.tooltip", version=APP_VERSION))
-        self.version_badge_action = self.toolbar.addWidget(self.version_badge)
+        """Единый бейдж версии и кнопки обновления слева от счётчика TPS."""
+        self.version_update_badge = QWidget(self.toolbar)
+        self.version_update_badge.setObjectName("versionUpdateBadge")
+        badge_layout = QHBoxLayout(self.version_update_badge)
+        badge_layout.setContentsMargins(0, 0, 0, 0)
+        badge_layout.setSpacing(0)
 
-        self.update_button = QToolButton(self.toolbar)
+        self.update_button = QToolButton(self.version_update_badge)
         self.update_button.setObjectName("updateButton")
         self.update_button.setIcon(_icon(ICON_DOWNLOAD))
         self.update_button.setIconSize(QSize(12, 12))
@@ -817,17 +817,26 @@ class MainWindow(QMainWindow):
         self.update_button.setToolTip(t("update.button_tooltip"))
         self.update_button.setAutoRaise(True)
         self.update_button.clicked.connect(self._on_update_clicked)
-        self.update_button_action = self.toolbar.addWidget(self.update_button)
-        self.update_button_action.setVisible(False)
+        badge_layout.addWidget(self.update_button)
+        self.update_button.setVisible(False)
+
+        self.version_badge = QLabel(f"v{APP_VERSION}", self.version_update_badge)
+        self.version_badge.setObjectName("versionBadge")
+        self.version_badge.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.version_badge.setFixedSize(VERSION_BADGE_WIDTH, VERSION_BADGE_HEIGHT)
+        self.version_badge.setToolTip(t("version.tooltip", version=APP_VERSION))
+        badge_layout.addWidget(self.version_badge)
+
+        self.version_update_badge_action = self.toolbar.addWidget(self.version_update_badge)
         self.updateChecked.connect(self._on_update_checked)
         self.updateCheckFailed.connect(self._on_update_check_failed)
         self.updateDownloaded.connect(self._on_update_downloaded)
         self.updateDownloadFailed.connect(self._on_update_download_failed)
 
     def _show_update_button(self, info: updater.UpdateInfo) -> None:
-        """Меняет бейдж версии на кнопку «Обновить» (цвет #4897FF, иконка
-        download_24dp) — бейдж и кнопка занимают одно и то же место в тулбаре."""
-        self.version_badge_action.setVisible(False)
+        """Обновляет кнопку «Обновить» в бейдже версии, когда на GitHub есть
+        новый релиз (см. _check_for_updates)."""
+        self.update_button.setVisible(True)
         self.update_button.setText(t("update.button"))
         self.update_button.setEnabled(True)
         self.update_button.ensurePolished()
@@ -839,7 +848,16 @@ class MainWindow(QMainWindow):
             if info.download_url
             else t("update.button_tooltip_release", version=info.version)
         )
-        self.update_button_action.setVisible(True)
+
+    def _reset_update_button(self) -> None:
+        """Возвращает кнопку обновления к обычному виду (нет доступного релиза)."""
+        self.update_button.setVisible(False)
+        self.update_button.setText(t("update.button"))
+        self.update_button.setEnabled(True)
+        self.update_button.setMinimumWidth(VERSION_BADGE_WIDTH)
+        self.update_button.setMaximumWidth(16777215)
+        self.update_button.setToolTip(t("update.button_tooltip"))
+
 
     def start_update_check(self) -> None:
         """Запускает отложенную проверку обновлений при старте приложения.
@@ -860,6 +878,7 @@ class MainWindow(QMainWindow):
         self._update_check_manual = manual
         if manual:
             self.version_badge.setToolTip(t("update.checking"))
+            self.update_button.setToolTip(t("update.checking"))
 
         checked_signal = self.updateChecked
         failed_signal = self.updateCheckFailed
@@ -888,6 +907,7 @@ class MainWindow(QMainWindow):
         manual = self._update_check_manual
         self._update_check_manual = False
         if info is None:
+            self._reset_update_button()
             self.version_badge.setToolTip(t("version.tooltip", version=APP_VERSION))
             if manual:
                 QMessageBox.information(
@@ -901,6 +921,7 @@ class MainWindow(QMainWindow):
         self._update_check_running = False
         manual = self._update_check_manual
         self._update_check_manual = False
+        self._reset_update_button()
         self.version_badge.setToolTip(t("version.tooltip", version=APP_VERSION))
         if manual:
             QMessageBox.warning(self, t("update.title"), t("update.check_failed", error=error))
@@ -920,6 +941,9 @@ class MainWindow(QMainWindow):
         self.update_button.setEnabled(False)
         self.update_button.setText(t("update.downloading"))
         self.update_button.setToolTip(t("update.downloading"))
+        self.update_button.setFixedWidth(
+            max(VERSION_BADGE_WIDTH, self.update_button.sizeHint().width())
+        )
 
         downloaded_signal = self.updateDownloaded
         failed_signal = self.updateDownloadFailed
@@ -937,10 +961,10 @@ class MainWindow(QMainWindow):
 
     def _on_update_downloaded(self, path: str) -> None:
         self._update_downloading = False
-        self.update_button.setEnabled(True)
-        self.update_button.setText(t("update.button"))
         if self._update_info is not None:
             self._show_update_button(self._update_info)
+        else:
+            self._reset_update_button()
         if not updater.launch_installer(Path(path)):
             QMessageBox.warning(
                 self, t("update.title"), t("update.launch_failed", path=path)
@@ -950,10 +974,10 @@ class MainWindow(QMainWindow):
 
     def _on_update_download_failed(self, error: str) -> None:
         self._update_downloading = False
-        self.update_button.setEnabled(True)
-        self.update_button.setText(t("update.button"))
         if self._update_info is not None:
             self._show_update_button(self._update_info)
+        else:
+            self._reset_update_button()
         QMessageBox.warning(self, t("update.title"), t("update.download_failed", error=error))
 
     def _setup_window_controls(self) -> None:

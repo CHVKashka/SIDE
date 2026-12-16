@@ -663,6 +663,18 @@ class TestVersionBadgeAndUpdates:
         assert main_window.version_badge.text() == f"v{APP_VERSION}"
         assert main_window.version_badge.width() == 70
         assert main_window.version_badge.height() == 30
+        assert main_window.version_update_badge.objectName() == "versionUpdateBadge"
+        assert main_window.version_update_badge.isAncestorOf(main_window.version_badge)
+        assert main_window.version_update_badge.isAncestorOf(main_window.update_button)
+
+    def test_version_badge_is_left_of_tps_counter(self, main_window, qapp):
+        from PyQt6.QtCore import QPoint
+
+        main_window.show()
+        qapp.processEvents()
+        badge_x = main_window.version_update_badge.mapTo(main_window.toolbar, QPoint(0, 0)).x()
+        speed_x = main_window.speed_badge.mapTo(main_window.toolbar, QPoint(0, 0)).x()
+        assert badge_x < speed_x
 
     def test_update_button_hidden_initially_and_styled(self, main_window):
         from src.ui.main_window import ICON_DOWNLOAD
@@ -673,8 +685,8 @@ class TestVersionBadgeAndUpdates:
         assert main_window.update_button.height() == 30
         assert not main_window.update_button.icon().isNull()
         assert ICON_DOWNLOAD.is_file()
-        assert main_window.update_button_action.isVisible() is False
-        assert main_window.version_badge_action.isVisible() is True
+        assert main_window.update_button.isHidden()
+        assert main_window.version_update_badge_action.isVisible() is True
 
     def test_available_update_replaces_badge_with_button(self, main_window):
         from src.updater import UpdateInfo
@@ -684,8 +696,9 @@ class TestVersionBadgeAndUpdates:
         info = UpdateInfo("2.0.0", "v2.0.0", "https://example.com/setup.exe", "https://example.com/rel")
         main_window._on_update_checked(info)
         assert main_window._update_info is info
-        assert not main_window.version_badge_action.isVisible()
-        assert main_window.update_button_action.isVisible()
+        assert main_window.version_update_badge_action.isVisible()
+        assert not main_window.version_badge.isHidden()
+        assert not main_window.update_button.isHidden()
         assert "2.0.0" in main_window.update_button.toolTip()
         assert main_window.update_button.width() >= 70
 
@@ -694,14 +707,16 @@ class TestVersionBadgeAndUpdates:
 
         main_window._update_check_manual = True
         main_window._on_update_checked(None)
-        assert main_window.version_badge_action.isVisible()
-        assert not main_window.update_button_action.isVisible()
+        assert main_window.version_update_badge_action.isVisible()
+        assert not main_window.version_badge.isHidden()
+        assert main_window.update_button.isHidden()
         assert dialog_stubs.messages and "последняя версия" in dialog_stubs.messages[-1]
         # автоматическая проверка (manual=False) молча обновляет подсказку
         dialog_stubs.messages.clear()
         main_window._update_check_manual = False
         main_window._on_update_checked(None)
         assert dialog_stubs.messages == []
+        assert main_window.update_button.isHidden()
 
     def test_check_failure_is_silent_on_auto_and_reported_on_manual(self, main_window, dialog_stubs):
         main_window._update_check_manual = False
@@ -711,6 +726,7 @@ class TestVersionBadgeAndUpdates:
         main_window._update_check_manual = True
         main_window._on_update_check_failed("no network")
         assert dialog_stubs.messages and "no network" in dialog_stubs.messages[-1]
+        assert main_window.update_button.isHidden()
 
     def test_start_update_check_schedules_single_shot(self, main_window):
         from src.ui.main_window import UPDATE_CHECK_DELAY_MS

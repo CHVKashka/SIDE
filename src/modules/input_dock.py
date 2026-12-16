@@ -21,10 +21,10 @@ from PyQt6.QtWidgets import (
 from src.i18n import t
 from src.ui.app_icons import app_icon
 from src.ui.widgets.base_dock_widget import BaseDockWidget
-from src.ui.widgets.bool_input_widget import BoolInputSettingsDialog, BoolInputWidget
+from src.ui.widgets.bool_input_widget import BoolInputWidget
 from src.ui.input_sources import BoolSource, NumberSource
 from src.ui.widgets.multi_file_select_button import MultiFileSelectButton
-from src.ui.widgets.number_input_widget import NumberInputSettingsDialog, NumberInputWidget
+from src.ui.widgets.number_input_widget import NumberInputWidget
 
 CHANNEL_COUNT = 32
 
@@ -234,7 +234,10 @@ class InputDock(BaseDockWidget):
     def _add_number_source_widget(self, source: NumberSource) -> None:
         """Создаёт карточку для источника и вставляет её в скролл."""
         widget = NumberInputWidget(source, self._number_scroll)
-        widget.settingsRequested.connect(lambda: self._open_number_settings(source))
+        widget.settingsChanged.connect(self._emit_edited)
+        widget.expandedChanged.connect(
+            lambda _expanded, w=widget: self._ensure_card_visible(self._number_scroll, w)
+        )
         widget.deleteRequested.connect(lambda: self._remove_number_source(source))
         widget.nameEdited.connect(self._emit_edited)
         self._number_layout.insertWidget(self._number_layout.count() - 1, widget)
@@ -253,7 +256,11 @@ class InputDock(BaseDockWidget):
     def _add_bool_source_widget(self, source: BoolSource) -> None:
         """Создаёт карточку для источника и вставляет её в скролл."""
         widget = BoolInputWidget(source, self._bool_scroll)
-        widget.settingsRequested.connect(lambda: self._open_bool_settings(source))
+        widget.settingsChanged.connect(self._emit_edited)
+        widget.settingsChanged.connect(self._rebuild_hotkey_map)
+        widget.expandedChanged.connect(
+            lambda _expanded, w=widget: self._ensure_card_visible(self._bool_scroll, w)
+        )
         widget.deleteRequested.connect(lambda: self._remove_bool_source(source))
         widget.nameEdited.connect(self._emit_edited)
         self._bool_layout.insertWidget(self._bool_layout.count() - 1, widget)
@@ -508,20 +515,10 @@ class InputDock(BaseDockWidget):
         bar = scroll.verticalScrollBar()
         QTimer.singleShot(0, lambda b=bar: b.setValue(b.maximum()))
 
-    def _open_number_settings(self, source: NumberSource) -> None:
-        dialog = NumberInputSettingsDialog(source, self)
-        if dialog.exec():
-            if source.widget is not None:
-                source.widget.reconfigure()
-            self._emit_edited()
-
-    def _open_bool_settings(self, source: BoolSource) -> None:
-        dialog = BoolInputSettingsDialog(source, self)
-        if dialog.exec():
-            if source.widget is not None:
-                source.widget.update_after_settings()
-            self._rebuild_hotkey_map()
-            self._emit_edited()
+    @staticmethod
+    def _ensure_card_visible(scroll: QScrollArea, widget: QWidget) -> None:
+        """Прокручивает список так, чтобы развёрнутая карточка была видна."""
+        QTimer.singleShot(0, lambda: scroll.ensureWidgetVisible(widget, 0, 20))
 
     # ---- хоткеи (фильтр событий всего приложения) ----
     def _rebuild_hotkey_map(self) -> None:

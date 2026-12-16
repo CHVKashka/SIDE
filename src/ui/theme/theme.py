@@ -68,6 +68,7 @@ THEME_FIELDS: list[tuple[str | None, str]] = [
     ("input_text", "theme.input_text"),
     ("input_card_bg", "theme.input_card_bg"),
     ("input_card_border", "theme.input_card_border"),
+    ("input_settings_bg", "theme.input_settings_bg"),
     ("input_signal_active_bg", "theme.input_signal_active_bg"),
 
     (None, "theme.header.gutter"),
@@ -116,6 +117,7 @@ DEFAULT_THEME: dict[str, str] = {
     "input_text": "#A9B7C6",
     "input_card_bg": "#3F4244",
     "input_card_border": "#56595A",
+    "input_settings_bg": "#55585A",
     "input_signal_active_bg": "#2E7D4F",
     "gutter_bg": "#313335",
     "gutter_text": "#606366",
@@ -192,19 +194,27 @@ QToolBar QToolButton::menu-indicator {
     border-radius: 6px;
 }
 
-/* ---- Бейдж версии и кнопка обновления (справа от настроек запуска) ---- */
-#versionBadge {
+/* ---- Единый бейдж версии и кнопки обновления (слева от счётчика TPS) ---- */
+#versionUpdateBadge {
     background: #3C3F41;
-    color: $text_primary;
     border-radius: 6px;
+}
+
+#versionBadge {
+    background: transparent;
+    color: $text_primary;
+    border-radius: 0px;
 }
 
 #updateButton {
     background: #4897FF;
     color: #FFFFFF;
     border: none;
-    border-radius: 6px;
-    padding: 0px;
+    border-top-left-radius: 6px;
+    border-bottom-left-radius: 6px;
+    border-top-right-radius: 0px;
+    border-bottom-right-radius: 0px;
+    padding: 0px 8px;
     font-size: 8pt;
 }
 
@@ -429,6 +439,14 @@ QScrollArea {
     border-radius: 8px;
 }
 
+#InputDock_number_settings_panel, #InputDock_bool_settings_panel {
+    background: $input_settings_bg;
+    border: none;
+    border-top: 1px solid $input_card_border;
+    border-bottom-left-radius: 8px;
+    border-bottom-right-radius: 8px;
+}
+
 #InputDock_channel_badge {
     background: #5E5E5E;
     color: $text_primary;
@@ -466,6 +484,11 @@ QScrollArea {
 }
 
 #InputDock_settings_button:hover {
+    background: $hover_bg;
+    border-color: $accent;
+}
+
+#InputDock_settings_button:checked {
     background: $hover_bg;
     border-color: $accent;
 }

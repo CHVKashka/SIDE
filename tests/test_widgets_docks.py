@@ -1,18 +1,27 @@
 """Виджеты ввода/вывода: карточки источников, каналы вывода, консоль, мультивыбор файлов."""
 
 import pytest
-from PyQt6.QtGui import QColor, QTextCursor
+
+from PyQt6.QtCore import QPropertyAnimation, Qt
+from PyQt6.QtGui import QColor, QKeySequence, QTextCursor
+from PyQt6.QtTest import QTest
 
 from src.engine.runtime.stormworks_api import ChannelBank
 from src.i18n import t
+from src.modules.input_dock import InputDock
 from src.modules.log_dock import DEFAULT_ERROR_COLOR, DEFAULT_PAUSE_COLOR, LogDock
 from src.modules.output_dock import MAX_CHANNEL_DELAY, OutputDock
 from src.ui.input_sources import BoolSource, NumberSource
+from src.ui.widgets.bool_input_widget import (
+    BoolInputSettingsDialog,
+    BoolInputWidget,
+)
 from src.ui.widgets.multi_file_select_button import MultiFileSelectButton
 from src.ui.widgets.number_input_widget import (
     MAX_SLIDER_STEPS,
     NumberInputSettingsDialog,
     NumberInputWidget,
+    SETTINGS_ANIMATION_MS,
     clamp,
     decimals_for,
     format_number,
@@ -89,7 +98,6 @@ class TestNumberInputWidget:
     def test_buttons_emit_signals(self):
         widget = self.make()
         requests = []
-        widget.settingsRequested.connect(lambda: requests.append("settings"))
         widget.deleteRequested.connect(lambda: requests.append("delete"))
         widget.delete_button.click()
         assert requests == ["delete"]
@@ -97,6 +105,82 @@ class TestNumberInputWidget:
     def test_step_count_is_capped(self):
         widget = self.make(minimum=0.0, maximum=1_000_000.0, step=0.001)
         assert widget._step_count == MAX_SLIDER_STEPS
+
+    def test_settings_button_expands_and_collapses(self, qapp):
+        from PyQt6.QtWidgets import QVBoxLayout, QWidget
+
+        widget = self.make()
+        container = QWidget()
+        layout = QVBoxLayout(container)
+        layout.addWidget(widget)
+        container.show()
+        qapp.processEvents()
+        assert not widget.is_settings_expanded()
+        assert widget.height() == 56
+        widget.set_settings_expanded(True, animated=False)
+        qapp.processEvents()
+        assert widget.is_settings_expanded()
+        assert widget.settings_panel.isVisible()
+        assert widget.settings_panel.height() > 0
+        assert widget.height() > 56
+        widget.set_settings_expanded(False, animated=False)
+        qapp.processEvents()
+        assert not widget.is_settings_expanded()
+        assert not widget.settings_panel.isVisible()
+        assert widget.height() == 56
+
+    def test_settings_button_starts_animation(self, qapp):
+        widget = self.make()
+        widget.show()
+        qapp.processEvents()
+        widget.settings_button.click()
+        assert widget.is_settings_expanded()
+        assert widget._settings_animation.state() == QPropertyAnimation.State.Running
+        assert widget._settings_animation.duration() == SETTINGS_ANIMATION_MS
+        widget._settings_animation.stop()
+        widget.set_settings_expanded(False, animated=False)
+
+    def test_inline_settings_apply_live(self, qapp):
+        widget = self.make(minimum=0.0, maximum=100.0, step=1.0)
+        widget.show()
+        qapp.processEvents()
+        widget.set_settings_expanded(True, animated=False)
+        form = widget.settings_form
+        changed = []
+        widget.settingsChanged.connect(lambda: changed.append(True))
+        form.min_spin.setValue(0.0)
+        form.max_spin.setValue(10.0)
+        form.step_spin.setValue(0.5)
+        form.exact_check.setChecked(True)
+        form.oscillate_check.setChecked(True)
+        assert form.flush() is True
+        assert (widget.source.minimum, widget.source.maximum, widget.source.step) == (0.0, 10.0, 0.5)
+        assert widget.source.exact and widget.source.oscillate
+        assert changed
+        assert not widget.slider.isEnabled()
+        assert not widget.spinbox.isHidden()
+
+    def test_inline_invalid_range_rejected(self, qapp, dialog_stubs):
+        widget = self.make(minimum=0.0, maximum=100.0)
+        widget.show()
+        qapp.processEvents()
+        widget.set_settings_expanded(True, animated=False)
+        form = widget.settings_form
+        form.min_spin.setValue(5.0)
+        form.max_spin.setValue(0.0)
+        assert form.flush() is False
+        assert (widget.source.minimum, widget.source.maximum) == (0.0, 100.0)
+        assert dialog_stubs.messages
+
+    def test_collapse_flushes_pending_changes(self, qapp):
+        widget = self.make(minimum=0.0, maximum=100.0)
+        widget.show()
+        qapp.processEvents()
+        widget.set_settings_expanded(True, animated=False)
+        widget.settings_form.max_spin.setValue(42.0)
+        widget.set_settings_expanded(False, animated=False)
+        assert widget.source.maximum == 42.0
+        assert not widget.is_settings_expanded()
 
 
 class TestNumberInputSettingsDialog:
@@ -126,6 +210,124 @@ class TestNumberInputSettingsDialog:
         dialog.max_spin.setValue(0)
         dialog.accept()
         assert (source.minimum, source.maximum) == (0.0, 100.0)  # не изменилось
+
+
+
+class TestBoolInputWidget:
+    def make(self, **attrs) -> BoolInputWidget:
+        source = BoolSource(3)
+        for name, value in attrs.items():
+            setattr(source, name, value)
+        return BoolInputWidget(source)
+
+    def test_settings_button_expands_and_collapses(self, qapp):
+        from PyQt6.QtWidgets import QVBoxLayout, QWidget
+
+        widget = self.make()
+        container = QWidget()
+        layout = QVBoxLayout(container)
+        layout.addWidget(widget)
+        container.show()
+        qapp.processEvents()
+        assert not widget.is_settings_expanded()
+        assert widget.height() == 56
+        widget.set_settings_expanded(True, animated=False)
+        qapp.processEvents()
+        assert widget.is_settings_expanded()
+        assert widget.settings_panel.isVisible()
+        assert widget.settings_panel.height() > 0
+        assert widget.height() > 56
+        widget.set_settings_expanded(False, animated=False)
+        qapp.processEvents()
+        assert not widget.is_settings_expanded()
+        assert not widget.settings_panel.isVisible()
+        assert widget.height() == 56
+
+    def test_settings_button_starts_animation(self, qapp):
+        widget = self.make()
+        widget.show()
+        qapp.processEvents()
+        widget.settings_button.click()
+        assert widget.is_settings_expanded()
+        assert widget._settings_animation.state() == QPropertyAnimation.State.Running
+        assert widget._settings_animation.duration() == SETTINGS_ANIMATION_MS
+        widget._settings_animation.stop()
+        widget.set_settings_expanded(False, animated=False)
+
+    def test_inline_settings_apply_live(self, qapp):
+        widget = self.make()
+        widget.show()
+        qapp.processEvents()
+        widget.set_settings_expanded(True, animated=False)
+        form = widget.settings_form
+        changed = []
+        widget.settingsChanged.connect(lambda: changed.append(True))
+        form.type_combo.setCurrentIndex(form.type_combo.findData("pulse"))
+        form.key_edit.setKeySequence(QKeySequence("Ctrl+P"))
+        assert form.flush() is True
+        assert widget.source.button_type == "pulse"
+        assert widget.source.hotkey == "Ctrl+P"
+        assert changed
+        assert "Ctrl+P" in widget.signal_button.toolTip()
+
+    def test_clear_hotkey(self, qapp):
+        widget = self.make(hotkey="Ctrl+P")
+        widget.show()
+        qapp.processEvents()
+        widget.set_settings_expanded(True, animated=False)
+        widget.settings_form.clear_button.click()
+        assert widget.source.hotkey == ""
+
+
+class TestBoolInputSettingsDialog:
+    def test_dialog_loads_and_accepts(self):
+        source = BoolSource(3)
+        source.button_type = "pulse"
+        source.hotkey = "Ctrl+P"
+        dialog = BoolInputSettingsDialog(source)
+        assert dialog.type_combo.currentData() == "pulse"
+        assert dialog.key_edit.keySequence().toString(QKeySequence.SequenceFormat.PortableText) == "Ctrl+P"
+        dialog.type_combo.setCurrentIndex(dialog.type_combo.findData("toggle"))
+        dialog.key_edit.clear()
+        dialog.accept()
+        assert source.button_type == "toggle"
+        assert source.hotkey == ""
+class TestInputDockInlineSettings:
+    def test_number_card_expands_and_marks_dirty(self, qapp):
+        dock = InputDock()
+        dock.show()
+        qapp.processEvents()
+        source = NumberSource(1)
+        dock._add_number_source_widget(source)
+        widget = source.widget
+        edited = []
+        dock.sourcesEdited.connect(lambda: edited.append(True))
+        widget.set_settings_expanded(True, animated=False)
+        assert widget.is_settings_expanded()
+        widget.settings_form.max_spin.setValue(42.0)
+        assert widget.settings_form.flush() is True
+        assert source.maximum == 42.0
+        assert edited
+        dock.deleteLater()
+        qapp.processEvents()
+
+    def test_bool_card_settings_update_hotkey_map(self, qapp):
+        dock = InputDock()
+        dock.show()
+        qapp.processEvents()
+        source = BoolSource(2)
+        dock._add_bool_source_widget(source)
+        widget = source.widget
+        widget.set_settings_expanded(True, animated=False)
+        form = widget.settings_form
+        form.type_combo.setCurrentIndex(form.type_combo.findData("pulse"))
+        form.key_edit.setKeySequence(QKeySequence("Ctrl+K"))
+        assert form.flush() is True
+        assert source.button_type == "pulse"
+        assert source.hotkey == "Ctrl+K"
+        assert dock._hotkey_map.get("Ctrl+K") is source
+        dock.deleteLater()
+        qapp.processEvents()
 
 
 class TestMultiFileSelectButton:
