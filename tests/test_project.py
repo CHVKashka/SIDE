@@ -11,6 +11,7 @@ from src.project.project import (
     METADATA_FILENAME,
     BroadcastConfig,
     InputsConfig,
+    MonitorConfig,
     OutputNamesConfig,
     Project,
     ReceiveConfig,
@@ -306,6 +307,10 @@ class TestSaveAndOpen:
         {"monitor_size": [96]},
         {"monitor_size": [96, "x"]},
         {"monitor_size": 96},
+        {"monitors": "not a list"},
+        {"monitors": [{"width": 0, "height": 96}, {"width": 96, "height": "x"}, "bad"]},
+        {"monitor_touchscreen": []},
+        {"monitor_touchscreen": {"main.lua::m1": "not a dict", "no_separator": {"enabled": True}}},
         {"name": 7},
     ])
     def test_open_tolerates_unknown_or_mistyped_metadata(self, tmp_path, metadata):
@@ -334,6 +339,138 @@ class TestSaveAndOpen:
     def test_default_template_declares_all_entry_points(self):
         for callback in ("onTick", "onDraw", "httpReply"):
             assert f"function {callback}(" in DEFAULT_LUA_TEMPLATE
+
+
+class TestMonitors:
+    """Несколько мониторов проекта и тачскрин, привязанный к монитору."""
+
+    def test_monitors_round_trip(self, tmp_path):
+        project = Project.create(tmp_path / "Demo", "Demo")
+        project.monitors = [
+            MonitorConfig(id="m1", name="Main", width=96, height=96),
+            MonitorConfig(id="m2", name="Aux", width=64, height=32),
+        ]
+        project.set_monitor_touchscreen("main.lua", "m2", TouchscreenConfig(enabled=True, x_channel=7))
+        project.save()
+
+        opened = Project.open(tmp_path / "Demo")
+        assert opened.monitors == [
+            MonitorConfig(id="m1", name="Main", width=96, height=96),
+            MonitorConfig(id="m2", name="Aux", width=64, height=32),
+        ]
+        assert opened.monitor_size == [96, 96]  # размер первого монитора
+        assert opened.get_monitor_touchscreen("main", "m2") == TouchscreenConfig(enabled=True, x_channel=7)
+        assert opened.get_monitor_touchscreen("main", "m1") == TouchscreenConfig()
+
+    def test_legacy_monitor_size_migrates_to_single_monitor(self, tmp_path):
+        project = Project.open(make_project_dir(
+            tmp_path / "p", metadata={"monitor_size": [64, 32]},
+        ))
+        assert project.monitors == [MonitorConfig(id="monitor_1", name="", width=64, height=32)]
+        assert project.monitor_size == [64, 32]
+
+    def test_invalid_monitors_fall_back_to_legacy_size(self, tmp_path):
+        metadata = {
+            "monitors": [{"width": 0, "height": 96}, {"width": 64, "height": "x"}, "bad", {},
+                         {"width": True, "height": 32}],
+            "monitor_size": [48, 24],
+        }
+        project = Project.open(make_project_dir(tmp_path / "p", metadata=metadata))
+        assert project.monitors == [MonitorConfig(id="monitor_1", name="", width=48, height=24)]
+        assert project.monitor_size == [48, 24]
+
+    def test_invalid_monitors_and_no_legacy_size_leave_project_without_monitors(self, tmp_path):
+        project = Project.open(make_project_dir(
+            tmp_path / "p", metadata={"monitors": [{"width": -1, "height": 96}], "monitor_size": [96]},
+        ))
+        assert project.monitors == []
+        assert project.monitor_size is None
+
+    def test_invalid_entries_among_valid_monitors_are_skipped(self, tmp_path):
+        metadata = {"monitors": [
+            {"width": 0, "height": 10},
+            {"id": "m1", "name": "Good", "width": 80, "height": 40, "future_field": 1},
+            {"id": 5, "width": 20, "height": 20},
+            {"id": "m2", "width": 30, "height": 50},
+        ]}
+        project = Project.open(make_project_dir(tmp_path / "p", metadata=metadata))
+        assert project.monitors == [
+            MonitorConfig(id="m1", name="Good", width=80, height=40),
+            MonitorConfig(id="m2", name="", width=30, height=50),
+        ]
+        assert project.monitor_size == [80, 40]
+
+    def test_metadata_omits_monitors_when_empty(self, tmp_path):
+        project = Project.create(tmp_path / "Demo", "Demo")
+        metadata = saved_metadata(tmp_path / "Demo")
+        assert "monitors" not in metadata
+        assert "monitor_touchscreen" not in metadata
+        assert project.monitors == [] and project.monitor_touchscreen == {}
+
+    def test_metadata_includes_monitors_and_monitor_touchscreen_when_present(self, tmp_path):
+        project = Project.create(tmp_path / "Demo", "Demo")
+        project.monitors = [MonitorConfig(id="m1", name="N", width=96, height=96)]
+        project.set_monitor_touchscreen("main.lua", "m1", TouchscreenConfig(enabled=True))
+        project.save()
+        metadata = saved_metadata(tmp_path / "Demo")
+        assert metadata["monitors"] == [{"id": "m1", "name": "N", "width": 96, "height": 96}]
+        assert metadata["monitor_touchscreen"]["main.lua::m1"]["enabled"] is True
+
+    def test_monitor_touchscreen_getter_does_not_materialize(self):
+        project = Project(name="p", files={"a.lua": ""})
+        assert project.get_monitor_touchscreen("a", "m1") == TouchscreenConfig()
+        assert project.monitor_touchscreen == {}
+
+    def test_monitor_touchscreen_round_trip_and_disabled_cleanup(self, project):
+        touch = TouchscreenConfig(enabled=True, x_channel=6, second_enabled=True, broadcast_screen_size=True)
+        project.set_monitor_touchscreen(" main ", "m1", touch)
+        assert project.monitor_touchscreen == {"main.lua::m1": touch}
+        assert project.get_monitor_touchscreen("main.lua", "m1") == touch
+        project.set_monitor_touchscreen("main.lua", "m1", TouchscreenConfig())
+        assert "main.lua::m1" not in project.monitor_touchscreen
+
+    def test_partially_enabled_monitor_touchscreen_is_kept(self, project):
+        project.set_monitor_touchscreen("main.lua", "m1", TouchscreenConfig(second_enabled=True))
+        project.set_monitor_touchscreen("main.lua", "m2", TouchscreenConfig(broadcast_screen_size=True))
+        assert set(project.monitor_touchscreen) == {"main.lua::m1", "main.lua::m2"}
+
+    def test_rename_file_moves_monitor_touchscreen(self, project):
+        project.set_monitor_touchscreen("main.lua", "m1", TouchscreenConfig(enabled=True))
+        project.set_monitor_touchscreen("main.lua", "m2", TouchscreenConfig(enabled=True))
+        project.set_monitor_touchscreen("other.lua", "m1", TouchscreenConfig(enabled=True))
+        project.add_file("other.lua")
+        project.rename_file("main.lua", "renamed.lua")
+        assert set(project.monitor_touchscreen) == {
+            "renamed.lua::m1", "renamed.lua::m2", "other.lua::m1",
+        }
+        assert project.monitor_touchscreen["renamed.lua::m2"].enabled is True
+
+    def test_remove_file_drops_only_its_monitor_touchscreen(self, project):
+        project.add_file("other.lua")
+        project.set_monitor_touchscreen("main.lua", "m1", TouchscreenConfig(enabled=True))
+        project.set_monitor_touchscreen("other.lua", "m1", TouchscreenConfig(enabled=True))
+        project.remove_file("main.lua")
+        assert set(project.monitor_touchscreen) == {"other.lua::m1"}
+
+    def test_remove_monitor_touchscreen_removes_monitor_in_all_files(self, project):
+        project.add_file("other.lua")
+        project.set_monitor_touchscreen("main.lua", "m1", TouchscreenConfig(enabled=True))
+        project.set_monitor_touchscreen("other.lua", "m1", TouchscreenConfig(enabled=True))
+        project.set_monitor_touchscreen("other.lua", "m10", TouchscreenConfig(enabled=True))
+        project.remove_monitor_touchscreen("m1")
+        assert set(project.monitor_touchscreen) == {"other.lua::m10"}
+
+    def test_rename_folder_and_remove_folder_move_monitor_touchscreen(self, tmp_path):
+        project = Project.new_unsaved("Demo")
+        project.path = tmp_path / "p"
+        project.add_file("old/x.lua", "-- x\n")
+        project.write_file("old/x.lua")
+        project.set_monitor_touchscreen("old/x.lua", "m1", TouchscreenConfig(enabled=True))
+
+        project.rename_folder("old", "new")
+        assert set(project.monitor_touchscreen) == {"new/x.lua::m1"}
+        project.remove_folder("new")
+        assert project.monitor_touchscreen == {}
 
 
 class TestNestedFolders:

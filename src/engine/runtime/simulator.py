@@ -30,6 +30,54 @@ HTTP_TIMEOUT_SECONDS = 5.0
 MAX_DELAY_HISTORY = 601
 
 
+class MultiScreenAPI:
+    """Стабильный прокси Lua-глобали `screen` для нескольких мониторов.
+
+    Сам объект прокси не меняется при смене набора мониторов (см.
+    `Simulator.set_monitor_sizes`), поэтому Lua-глобаль `screen` остаётся
+    тем же самым. Чтение/запись атрибутов (`width`, `height`, `commands`) и
+    вызовы методов `draw*`/`setColor*`/`setMapColor*`/`getWidth`/`getHeight`/
+    `clear_commands` делегируются текущему монитору — `screens[current_index]`.
+    Текущий монитор переключает `Simulator.tick()` по кругу (round-robin)."""
+
+    def __init__(self, screens: list[ScreenAPI], current_index: int = 0) -> None:
+        object.__setattr__(self, "_screens", screens)
+        object.__setattr__(self, "_current_index", 0)
+        self.set_current_index(current_index)
+
+    @property
+    def current_index(self) -> int:
+        return self._current_index
+
+    def set_current_index(self, index: int) -> None:
+        screens = self._screens
+        if not screens:
+            index = 0
+        else:
+            index = max(0, min(int(index), len(screens) - 1))
+        object.__setattr__(self, "_current_index", index)
+
+    def set_screens(self, screens: list[ScreenAPI]) -> None:
+        object.__setattr__(self, "_screens", screens)
+        if self._current_index >= len(screens):
+            self.set_current_index(0)
+
+    def __getattr__(self, name: str):
+        screens = object.__getattribute__(self, "_screens")
+        index = object.__getattribute__(self, "_current_index")
+        if not screens:
+            raise AttributeError(name)
+        return getattr(screens[index], name)
+
+    def __setattr__(self, name: str, value: object) -> None:
+        if name.startswith("_"):
+            object.__setattr__(self, name, value)
+            return
+        screens = object.__getattribute__(self, "_screens")
+        index = object.__getattribute__(self, "_current_index")
+        setattr(screens[index], name, value)
+
+
 class Simulator:
     """Симулятор Stormworks-микроконтроллера: input/output каналы, property,
     экран и цикл onTick()/onDraw() — поверх реального Lua-рантайма (lupa).
@@ -43,6 +91,7 @@ class Simulator:
         screen_height: int = SCREEN_HEIGHT,
         filename: str = "",
         enabled_libraries: frozenset[str] = frozenset(),
+        monitor_sizes: list[tuple[int, int]] | None = None,
     ):
         self._on_error = on_error or (lambda text: None)
         # Имя файла — не только для отображения (это уже делает вызывающий
@@ -75,7 +124,13 @@ class Simulator:
         self.output_bank = ChannelBank()
         self.properties: dict[str, object] = {}
         self.map_terrain = get_map_renderer()
-        self.screen = ScreenAPI(screen_width, screen_height, map_terrain=self.map_terrain)
+        normalized_sizes = self._normalize_monitor_sizes(monitor_sizes, screen_width, screen_height)
+        self.screens: list[ScreenAPI] = [
+            ScreenAPI(width, height, map_terrain=self.map_terrain)
+            for width, height in normalized_sizes
+        ]
+        self._current_screen_index = 0
+        self.screen = MultiScreenAPI(self.screens)
         self.map = MapAPI()
         # Очередь ответов HTTP — потокобезопасна сама по себе (queue.Queue),
         # поэтому фоновые потоки `_fetch_http` могут класть в неё результат
@@ -98,6 +153,19 @@ class Simulator:
         self._numbers_history: deque[list[float]] = deque(maxlen=MAX_DELAY_HISTORY)
         self._bools_history: deque[list[bool]] = deque(maxlen=MAX_DELAY_HISTORY)
 
+    @staticmethod
+    def _normalize_monitor_sizes(
+        monitor_sizes: list[tuple[int, int]] | None,
+        screen_width: int,
+        screen_height: int,
+    ) -> list[tuple[int, int]]:
+        """Явный список мониторов важнее legacy-пары `screen_width`/
+        `screen_height`; пустой/отсутствующий список — один экран этого
+        legacy-размера (совместимость с одиночным режимом)."""
+        if monitor_sizes:
+            return [(int(width), int(height)) for width, height in monitor_sizes]
+        return [(int(screen_width), int(screen_height))]
+
     def load(self, source: str) -> bool:
         """Компилирует и выполняет скрипт (объявляет функции/глобальные переменные).
 
@@ -115,6 +183,8 @@ class Simulator:
         как основного файла, так и любой из включённых библиотек.
         """
         self.tick_count = 0
+        self._current_screen_index = 0
+        self.screen.set_current_index(0)
         self._loaded = False
         # Новый запуск — каналы снова 0/False, карточки выходов показывают
         # только то, что записано уже в этом запуске.
@@ -228,13 +298,46 @@ class Simulator:
     def is_loaded(self) -> bool:
         return self._loaded
 
+    def set_monitor_sizes(self, sizes: list[tuple[int, int]]) -> None:
+        """Обновляет набор мониторов «на горячую», без пересоздания
+        `Simulator`: существующие `ScreenAPI` переиспользуются по индексу
+        (им же принадлежит Lua-глобаль `screen` через прокси). При изменении
+        размера монитора его накопленные команды сбрасываются; новый/лишний
+        монитор добавляется/удаляется. Пустой список — один экран
+        `SCREEN_WIDTH`×`SCREEN_HEIGHT` (как и в конструкторе). Если текущий
+        индекс после удаления мониторов вышел за границы — сбрасывается на 0."""
+        normalized = self._normalize_monitor_sizes(sizes, SCREEN_WIDTH, SCREEN_HEIGHT)
+        updated: list[ScreenAPI] = []
+        for index, (width, height) in enumerate(normalized):
+            if index < len(self.screens):
+                screen = self.screens[index]
+                if (screen.width, screen.height) != (width, height):
+                    screen.width = width
+                    screen.height = height
+                    screen.clear_commands()
+            else:
+                screen = ScreenAPI(width, height, map_terrain=self.map_terrain)
+            updated.append(screen)
+        self.screens = updated
+        if self._current_screen_index >= len(self.screens):
+            self._current_screen_index = 0
+        self.screen.set_screens(self.screens)
+        self.screen.set_current_index(self._current_screen_index)
+
     def tick(self) -> None:
-        """Один тик симуляции: доставляет накопившиеся HTTP-ответы (если есть),
-        затем вызывает onTick(), затем onDraw() (если объявлены)."""
+        """Один тик симуляции: выбирает текущий монитор по кругу
+        (`tick_count % len(screens)`), очищает команды ТОЛЬКО этого монитора,
+        доставляет накопившиеся HTTP-ответы (если есть), затем вызывает
+        onTick(), затем onDraw() (если объявлены). onTick выполняется каждый
+        тик, onDraw — один раз за тик для текущего монитора; остальные мониторы
+        сохраняют свои последние команды до своего следующего draw-тика."""
         if not self._loaded:
             return
 
-        self.screen.clear_commands()
+        current_index = self.tick_count % len(self.screens)
+        self._current_screen_index = current_index
+        self.screen.set_current_index(current_index)
+        self.screens[current_index].clear_commands()
         try:
             self._deliver_http_replies()
             self._runtime.call_if_exists("onTick")

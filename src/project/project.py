@@ -79,6 +79,18 @@ class OutputNamesConfig:
 
 
 @dataclass
+class MonitorConfig:
+    """Описание одного монитора проекта: стабильный id для привязки настроек
+    (см. `Project.monitor_touchscreen`), отображаемое имя и размер экрана
+    в пикселях."""
+
+    id: str = ""
+    name: str = ""
+    width: int = 96
+    height: int = 96
+
+
+@dataclass
 class TouchscreenConfig:
     """Настройка тачскрин-эмуляции MonitorDock одного lua-файла: клик по
     превью экрана шлёт XY в выбранные числовые каналы (см. `InputDock`
@@ -128,6 +140,54 @@ def _parse_monitor_size(raw: object) -> list[int] | None:
     return None
 
 
+def _parse_monitors(raw: object) -> list[MonitorConfig]:
+    """Список мониторов из `project.json`. Неизвестные/некорректные записи
+    пропускаются: метаданные — необязательная надстройка, они не должны
+    мешать открытию проекта. `width`/`height` — положительные целые
+    (bool не считается числом), `id`/`name` — строки, если заданы."""
+    if not isinstance(raw, list):
+        return []
+    monitors: list[MonitorConfig] = []
+    for entry in raw:
+        if not isinstance(entry, dict):
+            continue
+        width = entry.get("width")
+        height = entry.get("height")
+        if not _is_positive_int(width) or not _is_positive_int(height):
+            continue
+        monitor_id = entry.get("id", "")
+        name = entry.get("name", "")
+        if not isinstance(monitor_id, str) or not isinstance(name, str):
+            continue
+        monitors.append(MonitorConfig(id=monitor_id, name=name, width=width, height=height))
+    return monitors
+
+
+def _is_positive_int(value: object) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and value > 0
+
+
+def _load_monitor_touchscreen(raw: object) -> dict[str, TouchscreenConfig]:
+    """`имя_файла::id_монитора -> TouchscreenConfig` из `project.json`.
+    Записи не того типа и ключи без разделителя `::` пропускаются."""
+    if not isinstance(raw, dict):
+        return {}
+    field_names = {f.name for f in fields(TouchscreenConfig)}
+    result: dict[str, TouchscreenConfig] = {}
+    for key, entry in raw.items():
+        if not isinstance(key, str) or not isinstance(entry, dict):
+            continue
+        filename, separator, monitor_id = key.partition("::")
+        if not separator or not filename:
+            continue
+        normalized = Project._normalize(filename)
+        config = TouchscreenConfig(**{name: value for name, value in entry.items() if name in field_names})
+        if not config.enabled and not config.second_enabled and not config.broadcast_screen_size:
+            continue
+        result[f"{normalized}::{monitor_id}"] = config
+    return result
+
+
 @dataclass
 class Project:
     """Проект — папка на диске с настоящими `.lua`-файлами внутри (их можно
@@ -162,6 +222,11 @@ class Project:
     # отдельного lua-скрипта. `None` — не задан явно (свежий/старый проект
     # без сохранённого размера) — MonitorDock подставляет свой дефолт.
     monitor_size: list[int] | None = None
+    # Несколько мониторов проекта (id/имя/размер). `monitor_size` остаётся
+    # для обратной совместимости и равен размеру первого монитора.
+    monitors: list[MonitorConfig] = field(default_factory=list)
+    # Настройки тачскрина по мониторам: ключ `имя_файла::id_монитора`.
+    monitor_touchscreen: dict[str, TouchscreenConfig] = field(default_factory=dict)
     dirty: set[str] = field(default_factory=set)
 
     def list_file_names(self) -> list[str]:
@@ -221,6 +286,63 @@ class Project:
             return
         self.touchscreen[filename] = config
 
+    def get_monitor_touchscreen(self, filename: str, monitor_id: str) -> TouchscreenConfig:
+        """Конфигурация тачскрина конкретного монитора файла (или дефолт)."""
+        filename = self._normalize(filename)
+        return self.monitor_touchscreen.get(f"{filename}::{monitor_id}", TouchscreenConfig())
+
+    def set_monitor_touchscreen(self, filename: str, monitor_id: str, config: TouchscreenConfig) -> None:
+        """Сохраняет конфигурацию тачскрина монитора. Полностью выключенная
+        конфигурация удаляется, чтобы не захламлять `project.json`."""
+        filename = self._normalize(filename)
+        key = f"{filename}::{monitor_id}"
+        if not config.enabled and not config.second_enabled and not config.broadcast_screen_size:
+            self.monitor_touchscreen.pop(key, None)
+            return
+        self.monitor_touchscreen[key] = config
+
+    def remove_monitor_touchscreen(self, monitor_id: str) -> None:
+        """Удаляет настройки тачскрина монитора во всех файлах проекта
+        (ключи, оканчивающиеся на `::id_монитора`)."""
+        suffix = f"::{monitor_id}"
+        for key in [k for k in self.monitor_touchscreen if k.endswith(suffix)]:
+            self.monitor_touchscreen.pop(key, None)
+
+    @staticmethod
+    def _monitor_touchscreen_file(key: str) -> str:
+        """Имя файла из ключа `имя_файла::id_монитора`."""
+        return key.partition("::")[0]
+
+    def _remove_monitor_touchscreen_file(self, filename: str) -> None:
+        for key in [k for k in self.monitor_touchscreen if self._monitor_touchscreen_file(k) == filename]:
+            self.monitor_touchscreen.pop(key, None)
+
+    def _remove_monitor_touchscreen_folder(self, folder: str) -> None:
+        prefix = f"{folder}/"
+        for key in list(self.monitor_touchscreen):
+            filename = self._monitor_touchscreen_file(key)
+            if filename == folder or filename.startswith(prefix):
+                self.monitor_touchscreen.pop(key, None)
+
+    def _rename_monitor_touchscreen_file(self, old_name: str, new_name: str) -> None:
+        renamed: dict[str, TouchscreenConfig] = {}
+        for key, cfg in self.monitor_touchscreen.items():
+            filename, separator, monitor_id = key.partition("::")
+            if separator and filename == old_name:
+                key = f"{new_name}::{monitor_id}"
+            renamed[key] = cfg
+        self.monitor_touchscreen = renamed
+
+    def _rename_monitor_touchscreen_folder(self, old: str, new: str) -> None:
+        old_prefix = f"{old}/"
+        renamed: dict[str, TouchscreenConfig] = {}
+        for key, cfg in self.monitor_touchscreen.items():
+            filename, separator, monitor_id = key.partition("::")
+            if separator and (filename == old or filename.startswith(old_prefix)):
+                key = f"{new}{filename[len(old):]}::{monitor_id}"
+            renamed[key] = cfg
+        self.monitor_touchscreen = renamed
+
     def read_file(self, filename: str) -> str:
         filename = self._normalize(filename)
         if filename not in self.files:
@@ -270,6 +392,7 @@ class Project:
         self.inputs.pop(filename, None)
         self.output_names.pop(filename, None)
         self.touchscreen.pop(filename, None)
+        self._remove_monitor_touchscreen_file(filename)
         self._scrub_channel_routing_references(filename)
 
     def rename_file(self, old_name: str, new_name: str) -> str:
@@ -304,6 +427,7 @@ class Project:
             self.output_names[new_name] = self.output_names.pop(old_name)
         if old_name in self.touchscreen:
             self.touchscreen[new_name] = self.touchscreen.pop(old_name)
+        self._rename_monitor_touchscreen_file(old_name, new_name)
         self._rename_channel_routing_references(old_name, new_name)
         return new_name
 
@@ -356,6 +480,12 @@ class Project:
             "custom_palette": list(self.custom_palette),
             "monitor_size": list(self.monitor_size) if self.monitor_size else None,
         }
+        if self.monitors:
+            data["monitors"] = [asdict(monitor) for monitor in self.monitors]
+        if self.monitor_touchscreen:
+            data["monitor_touchscreen"] = {
+                key: asdict(cfg) for key, cfg in self.monitor_touchscreen.items()
+            }
         return json.dumps(data, ensure_ascii=False, indent=2)
 
     def save(self, path: Path | None = None) -> None:
@@ -463,7 +593,9 @@ class Project:
             for registry in (self.inputs, self.output_names, self.touchscreen):
                 if name in registry:
                     registry[f"{new}/{name[len(old) + 1:]}"] = registry.pop(name)
+            self._rename_monitor_touchscreen_file(name, f"{new}/{name[len(old) + 1:]}")
             self._rename_channel_routing_references(name, f"{new}/{name[len(old) + 1:]}")
+        self._rename_monitor_touchscreen_folder(old, new)
         return new
 
     def remove_folder(self, path: str) -> list[str]:
@@ -485,7 +617,9 @@ class Project:
             self.inputs.pop(name, None)
             self.output_names.pop(name, None)
             self.touchscreen.pop(name, None)
+            self._remove_monitor_touchscreen_file(name)
             self._scrub_channel_routing_references(name)
+        self._remove_monitor_touchscreen_folder(path)
         return files_inside
 
     @classmethod
@@ -526,7 +660,16 @@ class Project:
             touchscreen = _load_configs(TouchscreenConfig, data.get("touchscreen"))
             raw_palette = data.get("custom_palette")
             custom_palette = [str(color) for color in raw_palette] if isinstance(raw_palette, list) else []
-            monitor_size = _parse_monitor_size(data.get("monitor_size"))
+            monitors = _parse_monitors(data.get("monitors"))
+            if monitors:
+                monitor_size = [monitors[0].width, monitors[0].height]
+            else:
+                monitor_size = _parse_monitor_size(data.get("monitor_size"))
+                if monitor_size is not None:
+                    monitors = [MonitorConfig(
+                        id="monitor_1", name="", width=monitor_size[0], height=monitor_size[1]
+                    )]
+            monitor_touchscreen = _load_monitor_touchscreen(data.get("monitor_touchscreen"))
         else:
             name = path.name
             broadcast = {}
@@ -535,7 +678,9 @@ class Project:
             output_names = {}
             touchscreen = {}
             custom_palette = []
+            monitors = []
             monitor_size = None
+            monitor_touchscreen = {}
 
         files = {
             lua_path.relative_to(path).as_posix(): lua_path.read_text(encoding="utf-8")
@@ -554,4 +699,6 @@ class Project:
             touchscreen=touchscreen,
             custom_palette=custom_palette,
             monitor_size=monitor_size,
+            monitors=monitors,
+            monitor_touchscreen=monitor_touchscreen,
         )

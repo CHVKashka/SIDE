@@ -1,13 +1,9 @@
-import json
-
 from PyQt6.QtCore import Qt, pyqtSignal
 from PyQt6.QtWidgets import (
     QCheckBox,
-    QComboBox,
     QGridLayout,
     QHBoxLayout,
     QLabel,
-    QMessageBox,
     QPushButton,
     QSpinBox,
     QVBoxLayout,
@@ -16,38 +12,11 @@ from PyQt6.QtWidgets import (
 
 from src.i18n import t
 from src.modules.input_dock import CHANNEL_COUNT
-from src.ui.app_icons import app_icon
-from src.ui.dialogs.add_screen_size_dialog import AddScreenSizeDialog
-from src.ui.settings import get_settings
 from src.ui.theme.theme_manager import load_active_theme
 from src.ui.widgets.base_dock_widget import BaseDockWidget
+from src.ui.widgets.monitor_resolution_selector import MonitorResolutionSelector
 from src.ui.widgets.screen_widget import ScreenWidget
 from src.ui.widgets.slider_widget import SliderWidget
-
-BLOCK_PX = 32
-SIZE_PRESETS: tuple[tuple[int, int], ...] = (
-    (1, 1), (2, 1), (2, 2), (3, 1), (3, 2), (3, 3), (5, 3), (8, 6), (9, 5),
-)
-DEFAULT_PRESET = (3, 3)
-# Элементы `size_combo` хранят в itemData четвёрку (blocks_w, blocks_h,
-# width_px, height_px) — и физический размер в блоках, и пиксельное
-# разрешение отдельно, т.к. у кастомных (модовых) экранов они не обязаны
-# совпадать в ванильной пропорции ×BLOCK_PX (см. AddScreenSizeDialog).
-# `selected_size()` использует только последнюю пару (width_px, height_px) —
-# это единственное, что важно для превью/симуляции; блоки — чисто
-# информационная часть подписи в комбобоксе.
-VANILLA_ITEMS = frozenset(
-    (blocks_w, blocks_h, blocks_w * BLOCK_PX, blocks_h * BLOCK_PX) for blocks_w, blocks_h in SIZE_PRESETS
-)
-# Этим множеством `size_combo` отличает встроенный пункт от кастомного,
-# добавленного через AddScreenSizeDialog: у ванильных нет кнопки удаления
-# (см. _update_delete_size_button/_on_delete_size_clicked).
-# Кастомные размеры — не свойство проекта (как и сам monitor_size), а
-# доступных на этой машине вариантов в целом (как включённые библиотеки,
-# LIBRARIES_ENABLED_SETTING в main_window.py) — их добавляют моды, которые
-# либо стоят у пользователя, либо нет, независимо от того, какой .lua-проект
-# сейчас открыт.
-CUSTOM_SIZES_SETTING = "Monitor/custom_sizes"
 
 DEFAULT_PRIMARY_CHANNELS = (1, 2)
 DEFAULT_SECONDARY_CHANNELS = (3, 4)
@@ -125,10 +94,30 @@ class MonitorDock(BaseDockWidget):
     # Пиксельные width/height нового выбранного размера — испускается и при
     # ручном выборе в комбобоксе, и при программной загрузке (`load_monitor_size`).
     sizeChanged = pyqtSignal(int, int)
+    # Список кастомных размеров изменён пользователем (кнопки «+»/«−»).
+    # `refresh_resolutions` его не эмитит.
+    customSizesChanged = pyqtSignal()
 
-    def __init__(self, parent=None):
+    def __init__(
+        self,
+        parent=None,
+        *,
+        monitor_id: str = "",
+        name: str = "",
+        width: int = 96,
+        height: int = 96,
+    ):
         self._input_dock = None
-        super().__init__(t("dock.monitor.title"), parent)
+        self.monitor_id = monitor_id
+        self.monitor_name = name
+        self._initial_width = width
+        self._initial_height = height
+        title = name or t("dock.monitor.title")
+        super().__init__(title, parent)
+        if monitor_id:
+            # Уникальное имя объекта — настройки/состояние каждого монитора
+            # (и objectName-селекторы QSS) не должны пересекаться.
+            self.setObjectName(f"MonitorDock_{monitor_id}")
 
     def _setup_ui(self) -> None:
         theme = load_active_theme()
@@ -173,35 +162,20 @@ class MonitorDock(BaseDockWidget):
 
         size_row = QHBoxLayout()
         size_row.addWidget(QLabel(t("monitor.size_label"), settings_panel))
-        self.size_combo = QComboBox(settings_panel)
-        for blocks_w, blocks_h in SIZE_PRESETS:
-            width_px, height_px = blocks_w * BLOCK_PX, blocks_h * BLOCK_PX
-            self.size_combo.addItem(
-                f"{blocks_w}×{blocks_h}  ({width_px}×{height_px})", (blocks_w, blocks_h, width_px, height_px)
-            )
-        for blocks_w, blocks_h, width_px, height_px in self._load_custom_sizes():
-            self._add_custom_size_item(blocks_w, blocks_h, width_px, height_px)
-        self.size_combo.setCurrentIndex(SIZE_PRESETS.index(DEFAULT_PRESET))
-        self.size_combo.currentIndexChanged.connect(self._on_size_changed)
-        size_row.addWidget(self.size_combo)
+        self.resolution_selector = MonitorResolutionSelector(settings_panel)
+        self.resolution_selector.set_size(self._initial_width, self._initial_height, emit=False)
+        self.resolution_selector.sizeChanged.connect(self._on_size_changed)
+        self.resolution_selector.customSizesChanged.connect(self.customSizesChanged)
+        size_row.addWidget(self.resolution_selector)
 
-        self.add_size_button = QPushButton(settings_panel)
-        self.add_size_button.setIcon(app_icon("add"))
-        self.add_size_button.setFixedWidth(28)
-        self.add_size_button.setToolTip(t("monitor.add_size_tooltip"))
-        self.add_size_button.clicked.connect(self._on_add_size_clicked)
-        size_row.addWidget(self.add_size_button)
-
-        self.delete_size_button = QPushButton(settings_panel)
-        self.delete_size_button.setIcon(app_icon("delete"))
-        self.delete_size_button.setFixedWidth(28)
-        self.delete_size_button.setToolTip(t("monitor.delete_size_tooltip"))
-        self.delete_size_button.clicked.connect(self._on_delete_size_clicked)
-        size_row.addWidget(self.delete_size_button)
+        # Алиасы для обратной совместимости: раньше элементы размера жили
+        # прямо в доке. Теперь они внутри `resolution_selector`.
+        self.size_combo = self.resolution_selector.combo
+        self.add_size_button = self.resolution_selector.add_size_button
+        self.delete_size_button = self.resolution_selector.delete_size_button
 
         size_row.addStretch()
         settings_layout.addLayout(size_row)
-        self._update_delete_size_button()
 
         # Грид вместо отдельных QHBoxLayout на строку — так все спинбоксы и
         # подписи «X:»/«Y:» выравниваются по одним и тем же столбцам, даже
@@ -291,106 +265,13 @@ class MonitorDock(BaseDockWidget):
     def selected_size(self) -> tuple[int, int]:
         """Пиксельное разрешение текущего выбранного пункта — единственное,
         что нужно превью/симуляции (см. VANILLA_ITEMS про формат itemData)."""
-        _blocks_w, _blocks_h, width_px, height_px = self.size_combo.currentData()
-        return width_px, height_px
+        return self.resolution_selector.selected_size()
 
-    def _on_size_changed(self, _index: int = 0) -> None:
+    def _on_size_changed(self, _width: int = 0, _height: int = 0) -> None:
         width, height = self.selected_size()
         self.screen_widget.update_screen([], width, height)
         self._push_broadcast_screen_size()
         self.sizeChanged.emit(width, height)
-        self._update_delete_size_button()
-
-    # ---- кастомные (модовые) размеры экрана — machine-wide, не per-project ----
-    def _load_custom_sizes(self) -> list[tuple[int, int, int, int]]:
-        raw = get_settings().value(CUSTOM_SIZES_SETTING, "")
-        if not raw:
-            return []
-        try:
-            parsed = json.loads(raw)
-        except (TypeError, ValueError):
-            return []
-        if not isinstance(parsed, list):
-            return []
-        sizes: list[tuple[int, int, int, int]] = []
-        for entry in parsed:
-            # len == 4: (blocks_w, blocks_h, width_px, height_px). Записи из
-            # старого формата (пара [width_px, height_px], до появления
-            # отдельного поля блоков) молча пропускаются — без известного
-            # блочного размера их не восстановить корректно, а восстанавливать
-            # с фиктивными блоками означало бы тихо подменить то, что ввёл
-            # пользователь.
-            if (
-                isinstance(entry, list)
-                and len(entry) == 4
-                and all(isinstance(v, int) and v > 0 for v in entry)
-            ):
-                sizes.append((entry[0], entry[1], entry[2], entry[3]))
-        return sizes
-
-    def _save_custom_sizes(self, sizes: list[tuple[int, int, int, int]]) -> None:
-        settings = get_settings()
-        if sizes:
-            settings.setValue(CUSTOM_SIZES_SETTING, json.dumps([list(size) for size in sizes]))
-        else:
-            settings.remove(CUSTOM_SIZES_SETTING)
-
-    def _custom_sizes_from_combo(self) -> list[tuple[int, int, int, int]]:
-        sizes = []
-        for i in range(self.size_combo.count()):
-            data = self.size_combo.itemData(i)
-            if data not in VANILLA_ITEMS:
-                sizes.append(data)
-        return sizes
-
-    def _add_custom_size_item(self, blocks_w: int, blocks_h: int, width_px: int, height_px: int) -> int:
-        label = t("monitor.custom_size_label", blocks_w=blocks_w, blocks_h=blocks_h, width=width_px, height=height_px)
-        self.size_combo.addItem(label, (blocks_w, blocks_h, width_px, height_px))
-        return self.size_combo.count() - 1
-
-    def _on_add_size_clicked(self) -> None:
-        dialog = AddScreenSizeDialog(self)
-        if not dialog.exec():
-            return
-        blocks_w, blocks_h = dialog.blocks()
-        width_px, height_px = dialog.resolution_px()
-        new_item = (blocks_w, blocks_h, width_px, height_px)
-        for i in range(self.size_combo.count()):
-            if self.size_combo.itemData(i) == new_item:
-                QMessageBox.information(
-                    self, t("dialog.add_screen_size.title"), t("msg.screen_size_exists")
-                )
-                self.size_combo.setCurrentIndex(i)
-                return
-        index = self._add_custom_size_item(blocks_w, blocks_h, width_px, height_px)
-        self._save_custom_sizes(self._custom_sizes_from_combo())
-        self.size_combo.setCurrentIndex(index)
-
-    def _on_delete_size_clicked(self) -> None:
-        index = self.size_combo.currentIndex()
-        if index < 0:
-            return
-        data = self.size_combo.itemData(index)
-        if data in VANILLA_ITEMS:
-            return
-        blocks_w, blocks_h, width_px, height_px = data
-        answer = QMessageBox.question(
-            self,
-            t("msg.delete_screen_size.title"),
-            t("msg.delete_screen_size.question", size=f"{blocks_w}×{blocks_h} ({width_px}×{height_px})"),
-        )
-        if answer != QMessageBox.StandardButton.Yes:
-            return
-        self.size_combo.blockSignals(True)
-        self.size_combo.removeItem(index)
-        self.size_combo.setCurrentIndex(SIZE_PRESETS.index(DEFAULT_PRESET))
-        self.size_combo.blockSignals(False)
-        self._save_custom_sizes(self._custom_sizes_from_combo())
-        self._on_size_changed()
-
-    def _update_delete_size_button(self) -> None:
-        data = self.size_combo.currentData()
-        self.delete_size_button.setEnabled(data is not None and data not in VANILLA_ITEMS)
 
     # ---- загрузка/сохранение размера (project-wide, не per-file) ----
     def monitor_size_state(self) -> list[int]:
@@ -410,20 +291,17 @@ class MonitorDock(BaseDockWidget):
         одного пункта (правка вручную в project.json, версия с другим
         набором пресетов, или удалённый с тех пор кастомный размер),
         откатывается на `DEFAULT_PRESET`."""
-        target = tuple(size) if size else None
-        index = -1
-        if target is not None:
-            for i in range(self.size_combo.count()):
-                data = self.size_combo.itemData(i)
-                if (data[2], data[3]) == target:
-                    index = i
-                    break
-        if index < 0:
-            index = SIZE_PRESETS.index(DEFAULT_PRESET)
-        self.size_combo.blockSignals(True)
-        self.size_combo.setCurrentIndex(index)
-        self.size_combo.blockSignals(False)
-        self._on_size_changed()
+        self.resolution_selector.load_size(size, emit=True)
+
+    # ---- настройки/разрешения ----
+    def show_settings(self) -> None:
+        """Разворачивает панель настроек дока (размер/зум/тачскрин)."""
+        self.slider.set_expanded(True)
+
+    def refresh_resolutions(self) -> None:
+        """Перечитывает кастомные размеры из QSettings (например, после
+        изменений в панели мониторов) без эмита `customSizesChanged`."""
+        self.resolution_selector.refresh_custom_sizes()
 
     # ---- привязка к InputDock ----
     def attach_input_dock(self, input_dock) -> None:

@@ -804,3 +804,126 @@ class TestVersionBadgeAndUpdates:
         assert main_window.update_button.isEnabled()
         assert main_window.update_button.text() == "Обновить"
         assert dialog_stubs.messages and "disk full" in dialog_stubs.messages[-1]
+
+
+def _screen_texts(commands):
+    return [command[3] for command in commands if command and command[0] == "text"]
+
+
+class TestMonitorPanelAndMultiMonitor:
+    def test_monitor_panel_dock_and_default_monitor(self, main_window):
+        from PyQt6.QtWidgets import QWidget
+
+        assert main_window.monitor_panel_dock is not None
+        assert main_window.monitor_panel_dock.add_monitor_button is not None
+        assert main_window.monitor_panel_dock.resolution_selector is not None
+        assert len(main_window._monitor_docks) == 1
+        assert main_window.monitor_dock is main_window._monitor_docks[0]
+        rows = main_window.monitor_panel_dock.findChildren(QWidget, "MonitorPanel_row")
+        assert len(rows) == 1
+
+    def test_add_monitor_button_creates_dock_and_row(self, main_window, qapp):
+        from PyQt6.QtWidgets import QWidget
+
+        main_window.show()
+        qapp.processEvents()
+        main_window.monitor_panel_dock.add_monitor_button.click()
+        qapp.processEvents()
+        assert len(main_window._monitor_docks) == 2
+        assert len(main_window.project.monitors) == 2
+        assert main_window._monitor_docks[1].selected_size() == (96, 96)
+        rows = main_window.monitor_panel_dock.findChildren(QWidget, "MonitorPanel_row")
+        assert len(rows) == 2
+
+    def test_monitor_settings_and_delete_buttons(self, main_window, qapp):
+        from PyQt6.QtWidgets import QPushButton, QWidget
+
+        main_window.show()
+        qapp.processEvents()
+        main_window._on_add_monitor_requested(64, 32)
+        qapp.processEvents()
+        second = main_window._monitor_docks[1]
+        rows = main_window.monitor_panel_dock.findChildren(QWidget, "MonitorPanel_row")
+        assert len(rows) == 2
+        settings_buttons = rows[1].findChildren(QPushButton, "MonitorPanel_settings_button")
+        assert settings_buttons
+        settings_buttons[0].click()
+        qapp.processEvents()
+        assert second.slider.is_expanded()
+        delete_buttons = rows[1].findChildren(QPushButton, "MonitorPanel_delete_button")
+        assert delete_buttons
+        delete_buttons[0].click()
+        qapp.processEvents()
+        assert len(main_window._monitor_docks) == 1
+        assert len(main_window.project.monitors) == 1
+        assert len(main_window.monitor_panel_dock.findChildren(QWidget, "MonitorPanel_row")) == 1
+
+    def test_monitor_resolution_change_updates_project_and_panel(self, main_window, qapp):
+        from PyQt6.QtWidgets import QLabel, QWidget
+
+        main_window.show()
+        qapp.processEvents()
+        dock = main_window.monitor_dock
+        dock.resolution_selector.set_size(64, 32)
+        qapp.processEvents()
+        assert (main_window.project.monitors[0].width, main_window.project.monitors[0].height) == (64, 32)
+        assert main_window.project.monitor_size == [64, 32]
+        rows = main_window.monitor_panel_dock.findChildren(QWidget, "MonitorPanel_row")
+        labels = rows[0].findChildren(QLabel, "MonitorPanel_row_resolution")
+        assert labels and "64×32" in labels[0].text()
+
+    def test_simulation_queues_on_draw_across_monitors(self, main_window, tmp_path):
+        script = (
+            "local n = 0\n"
+            "function onTick()\n"
+            "    n = n + 1\n"
+            "end\n"
+            "function onDraw()\n"
+            "    screen.drawText(0, 0, n .. \" \" .. screen.getWidth() .. \"x\" .. screen.getHeight())\n"
+            "end\n"
+        )
+        path = make_project_dir(tmp_path / "multi", files={"main.lua": script})
+        assert main_window._open_project_path(path)
+        main_window._on_add_monitor_requested(64, 32)
+        main_window.run_button.setChecked(True)
+        assert main_window._network is not None
+        main_window._simulation_tick()
+        first, second = main_window._monitor_docks
+        assert _screen_texts(first.screen_widget._commands) == ["1 96x96"]
+        assert _screen_texts(second.screen_widget._commands) == []
+        main_window._simulation_tick()
+        assert _screen_texts(first.screen_widget._commands) == ["1 96x96"]
+        assert _screen_texts(second.screen_widget._commands) == ["2 64x32"]
+        main_window._simulation_tick()
+        assert _screen_texts(first.screen_widget._commands) == ["3 96x96"]
+        assert _screen_texts(second.screen_widget._commands) == ["2 64x32"]
+        main_window.run_button.setChecked(False)
+
+    def test_monitors_persist_in_project_metadata(self, main_window, tmp_path):
+        import json
+
+        path = make_project_dir(tmp_path / "persist", files={"main.lua": "function onTick() end\n"})
+        assert main_window._open_project_path(path)
+        main_window._on_add_monitor_requested(64, 32)
+        data = json.loads((path / "project.json").read_text(encoding="utf-8"))
+        assert [m["width"] for m in data["monitors"]] == [96, 64]
+        assert [m["height"] for m in data["monitors"]] == [96, 32]
+        assert data["monitor_size"] == [96, 96]
+        assert main_window._open_project_path(path)
+        assert len(main_window._monitor_docks) == 2
+        assert main_window._monitor_docks[1].selected_size() == (64, 32)
+
+    def test_only_current_dock_tab_bars_are_visible(self, main_window, qapp):
+        from PyQt6.QtWidgets import QTabBar
+
+        main_window.show()
+        qapp.processEvents()
+        main_window._on_add_monitor_requested(64, 32)
+        qapp.processEvents()
+        visible = [
+            tab_bar
+            for tab_bar in main_window.findChildren(QTabBar)
+            if tab_bar.parentWidget() is main_window and tab_bar.isVisible()
+        ]
+        texts = [tuple(tab_bar.tabText(i) for i in range(tab_bar.count())) for tab_bar in visible]
+        assert len(texts) == len(set(texts))

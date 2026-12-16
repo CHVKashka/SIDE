@@ -573,6 +573,75 @@ QScrollArea {
     background: transparent;
 }
 
+/* ---- Панель мониторов ---- */
+#MonitorPanel_scroll, #MonitorPanel_scroll_container {
+    background: $input_bg;
+    border: 1px solid $border;
+}
+
+#MonitorPanel_row {
+    background: $input_card_bg;
+    border: 1px solid $input_card_border;
+    border-radius: 8px;
+}
+
+#MonitorPanel_row_name {
+    color: $text_primary;
+    font-weight: bold;
+    background: transparent;
+}
+
+#MonitorPanel_row_resolution {
+    color: $text_muted;
+    font-family: "$code_font_family", Consolas, "Courier New", monospace;
+    font-size: 9pt;
+    background: transparent;
+}
+
+#MonitorPanel_add_monitor_button {
+    background: $accent;
+    color: #ffffff;
+    border: 1px solid $accent;
+    border-radius: 4px;
+    font-weight: bold;
+    padding: 4px 10px;
+}
+
+#MonitorPanel_add_monitor_button:hover {
+    background: $hover_bg;
+    border-color: $accent;
+}
+
+#MonitorPanel_add_monitor_button:pressed {
+    background: $accent;
+}
+
+#MonitorPanel_settings_button {
+    background: $surface_bg;
+    color: $text_primary;
+    border: 1px solid $border;
+    border-radius: 4px;
+    padding: 0px;
+}
+
+#MonitorPanel_settings_button:hover {
+    background: $hover_bg;
+    border-color: $accent;
+}
+
+#MonitorPanel_delete_button {
+    background: $run_checked_bg;
+    border: 1px solid $run_checked_border;
+    color: #ffffff;
+    border-radius: 4px;
+    padding: 0px;
+}
+
+#MonitorPanel_delete_button:hover {
+    background: $run_checked_hover_bg;
+    border-color: $run_checked_border;
+}
+
 QSlider::groove:horizontal {
     height: 4px;
     background: $border;

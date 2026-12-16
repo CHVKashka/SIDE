@@ -9,6 +9,7 @@ import pytest
 from conftest import write_library
 
 from src.engine.runtime.simulator import MAX_DELAY_HISTORY, Simulator
+from src.engine.runtime.stormworks_api import SCREEN_HEIGHT, SCREEN_WIDTH
 
 # Simulator создаёт общий рендер карты (QThread + QImage) — нужен QApplication.
 pytestmark = pytest.mark.usefixtures("qapp")
@@ -218,6 +219,104 @@ class TestTick:
 
         assert math.isnan(simulator.output_bank.get_number(1))
         assert math.isinf(simulator.output_bank.get_number(2))
+        assert errors == []
+
+
+class TestMultiMonitor:
+    DRAW_SCRIPT = (
+        "local n = 0\n"
+        "ticks = {}\n"
+        "function onTick()\n"
+        "\tn = n + 1\n"
+        "\tticks[#ticks + 1] = n .. '@' .. screen.getWidth() .. 'x' .. screen.getHeight()\n"
+        "end\n"
+        "function onDraw()\n"
+        "\tscreen.drawText(0, 0, n .. '@' .. screen.getWidth() .. 'x' .. screen.getHeight())\n"
+        "end\n"
+    )
+
+    def test_default_single_monitor_uses_screen_size(self):
+        simulator = Simulator(filename="main.lua", screen_width=32, screen_height=16)
+        assert [(screen.width, screen.height) for screen in simulator.screens] == [(32, 16)]
+        assert (simulator.screen.width, simulator.screen.height) == (32, 16)
+        assert (simulator.screen.getWidth(), simulator.screen.getHeight()) == (32, 16)
+        simulator.screen.setColor(1, 2, 3)
+        simulator.screen.drawLine(0, 0, 1, 1)
+        simulator.screen.setMapColorLand(10, 20, 30)
+        simulator.screen.drawMap(0, 0, 1)
+        assert [command[0] for command in simulator.screen.commands] == ["line", "map"]
+        simulator.screen.clear_commands()
+        assert simulator.screen.commands == []
+
+    def test_ondraw_is_queued_across_monitors_round_robin(self):
+        simulator, errors, _ = make_simulator(self.DRAW_SCRIPT, monitor_sizes=[(32, 16), (64, 48)])
+        assert [(screen.width, screen.height) for screen in simulator.screens] == [(32, 16), (64, 48)]
+        assert simulator.screen.commands == []
+
+        simulator.tick()  # монитор 0
+        assert [command[3] for command in simulator.screens[0].commands] == ["1@32x16"]
+        assert simulator.screens[1].commands == []
+        assert (simulator.screen.width, simulator.screen.height) == (32, 16)
+
+        simulator.tick()  # монитор 1
+        assert [command[3] for command in simulator.screens[0].commands] == ["1@32x16"]
+        assert [command[3] for command in simulator.screens[1].commands] == ["2@64x48"]
+        assert (simulator.screen.width, simulator.screen.height) == (64, 48)
+        assert simulator.screen.commands == simulator.screens[1].commands
+
+        simulator.tick()  # снова монитор 0: его команды заменены, у монитора 1 остаются прежние
+        assert [command[3] for command in simulator.screens[0].commands] == ["3@32x16"]
+        assert [command[3] for command in simulator.screens[1].commands] == ["2@64x48"]
+        assert simulator.screen.commands == simulator.screens[0].commands
+
+        # onTick выполняется каждый тик (записанные размеры — текущего монитора).
+        assert list(simulator._runtime.globals()["ticks"].values()) == [
+            "1@32x16", "2@64x48", "3@32x16",
+        ]
+        assert (simulator.tick_count, errors) == (3, [])
+
+    def test_set_monitor_sizes_updates_screens_and_clears_commands_on_size_change(self):
+        simulator, errors, _ = make_simulator(self.DRAW_SCRIPT, monitor_sizes=[(32, 16), (64, 48)])
+        for _ in range(2):
+            simulator.tick()
+        first, second = simulator.screens
+        proxy = simulator.screen
+        assert first.commands and second.commands
+        assert simulator._runtime.globals()["screen"] is proxy
+
+        # 1-й без изменений (команды сохраняются), 2-й сменил размер (команды сброшены),
+        # 3-й добавлен. Текущий индекс (1) остаётся в пределах нового списка.
+        simulator.set_monitor_sizes([(32, 16), (128, 64), (16, 16)])
+        assert simulator.screens[0] is first and simulator.screens[1] is second
+        assert len(simulator.screens) == 3
+        assert [(screen.width, screen.height) for screen in simulator.screens] == [
+            (32, 16), (128, 64), (16, 16),
+        ]
+        assert first.commands == [("text", 0.0, 0.0, "1@32x16", (255, 255, 255, 255))]
+        assert second.commands == []
+        assert simulator.screens[2].commands == []
+        assert simulator.screen is proxy
+        assert (simulator.screen.width, simulator.screen.height) == (128, 64)
+
+        # tick_count == 2, мониторов теперь 3 → 2 % 3 == 2: рисует новый 3-й монитор.
+        simulator.tick()
+        assert [command[3] for command in simulator.screens[2].commands] == ["3@16x16"]
+        assert simulator.screens[1].commands == []
+
+        # Сжатие до одного монитора: 0-й сменил размер (команды сброшены), остальные удалены,
+        # текущий индекс (2) вышел за границы → сброшен на 0.
+        simulator.set_monitor_sizes([(32, 32)])
+        assert simulator.screens == [first]
+        assert (simulator.screens[0].width, simulator.screens[0].height) == (32, 32)
+        assert simulator.screens[0].commands == []
+        assert simulator.screen is proxy
+        assert (simulator.screen.width, simulator.screen.height) == (32, 32)
+
+        # Пустой список — один экран по умолчанию.
+        simulator.set_monitor_sizes([])
+        assert len(simulator.screens) == 1
+        assert (simulator.screens[0].width, simulator.screens[0].height) == (SCREEN_WIDTH, SCREEN_HEIGHT)
+        assert simulator.screen is proxy
         assert errors == []
 
 

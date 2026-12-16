@@ -2,6 +2,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 from src.engine.runtime.simulator import Simulator
+from src.engine.runtime.stormworks_api import SCREEN_HEIGHT, SCREEN_WIDTH
 from src.project.project import BroadcastConfig, Project, ReceiveConfig
 
 
@@ -90,11 +91,19 @@ class SimulatorNetwork:
         screen_width: int,
         screen_height: int,
         enabled_libraries: frozenset[str] = frozenset(),
+        monitor_sizes: list[tuple[int, int]] | None = None,
     ):
         self._on_print = on_print
         self._on_error = on_error
         self._screen_width = screen_width
         self._screen_height = screen_height
+        if monitor_sizes:
+            self._monitor_sizes = [(int(width), int(height)) for width, height in monitor_sizes]
+        else:
+            self._monitor_sizes = [(int(screen_width), int(screen_height))]
+        # Legacy-пара — первый монитор списка: обратная совместимость для
+        # кода, который читает `_screen_width`/`_screen_height` напрямую.
+        self._screen_width, self._screen_height = self._monitor_sizes[0]
         # Снимок machine-wide списка включённых библиотек на момент запуска
         # сети (см. `MainWindow._start_simulation`) — прокидывается в каждый
         # `Simulator`, чтобы функции включённых библиотек были доступны в
@@ -114,6 +123,7 @@ class SimulatorNetwork:
                 on_error=lambda text, f=filename: self._on_error(f, text),
                 screen_width=self._screen_width,
                 screen_height=self._screen_height,
+                monitor_sizes=list(self._monitor_sizes),
                 filename=filename,
                 enabled_libraries=self._enabled_libraries,
             )
@@ -121,19 +131,25 @@ class SimulatorNetwork:
             self.simulators[filename] = simulator
 
     def set_screen_size(self, width: int, height: int) -> None:
-        """Меняет размер экрана «на горячую» — у уже запущенных `Simulator`
-        (без пересоздания сети/перезапуска скриптов), см. `MainWindow.
-        _on_monitor_size_changed`. `ScreenAPI.width`/`.height` — обычные
-        изменяемые атрибуты без закэшированного производного состояния
-        (см. `engine.runtime.stormworks_api.ScreenAPI`), поэтому это
-        безопасно посреди работающей сети: следующий же тик увидит новые
-        значения через `screen.getWidth()`/`getHeight()`. Также запоминает
-        новый размер для следующего `load()` (например, после Stop/Run)."""
-        self._screen_width = width
-        self._screen_height = height
+        """Legacy-совместимость: один монитор размера `width`×`height` —
+        применяется ко всем уже запущенным `Simulator` «на горячую» и
+        запоминается для следующего `load()` (эквивалент
+        `set_monitor_sizes([(width, height)])`)."""
+        self.set_monitor_sizes([(width, height)])
+
+    def set_monitor_sizes(self, sizes: list[tuple[int, int]]) -> None:
+        """Обновляет набор мониторов «на горячую» для всех `Simulator` сети
+        (см. `Simulator.set_monitor_sizes`), не пересоздавая сеть и не
+        перезапуская скрипты; запоминает набор для следующего `load()`.
+        Пустой список трактуется как один монитор `SCREEN_WIDTH`×`SCREEN_HEIGHT`
+        (та же нормализация, что в `Simulator`)."""
+        if sizes:
+            self._monitor_sizes = [(int(width), int(height)) for width, height in sizes]
+        else:
+            self._monitor_sizes = [(SCREEN_WIDTH, SCREEN_HEIGHT)]
+        self._screen_width, self._screen_height = self._monitor_sizes[0]
         for simulator in self.simulators.values():
-            simulator.screen.width = width
-            simulator.screen.height = height
+            simulator.set_monitor_sizes(list(self._monitor_sizes))
 
     def apply_routing(self, project: Project) -> None:
         """Разносит значения по подключённым каналам от источников к

@@ -27,6 +27,7 @@ from PyQt6.QtWidgets import (
     QMenu,
     QMessageBox,
     QSizePolicy,
+    QTabBar,
     QToolBar,
     QToolButton,
     QWidget,
@@ -34,6 +35,7 @@ from PyQt6.QtWidgets import (
 
 from src.engine.map.map_renderer import shutdown_map_renderer
 from src.engine.runtime.simulator_network import SimulatorNetwork, compute_active_connections
+from src.engine.runtime.stormworks_api import SCREEN_HEIGHT, SCREEN_WIDTH
 from src.lua import libraries
 from src.project import recent_projects
 from src import updater
@@ -45,6 +47,7 @@ from src.modules.input_dock import InputDock
 from src.modules.libraries_dock import LibrariesDock
 from src.modules.log_dock import LogDock
 from src.modules.monitor_dock import MonitorDock
+from src.modules.monitor_panel_dock import MonitorPanelDock
 from src.modules.output_dock import OutputDock
 from src.modules.project_tree_dock import (
     STATUS_ERROR,
@@ -56,6 +59,7 @@ from src.project.file_io import write_text_with_retry
 from src.project.project import (
     METADATA_FILENAME,
     BroadcastConfig,
+    MonitorConfig,
     Project,
     ReceiveConfig,
     TouchscreenConfig,
@@ -274,6 +278,9 @@ class MainWindow(QMainWindow):
 
         self._docks = []
         self._default_dock_state: bytes | None = None
+        self._monitor_docks: list[MonitorDock] = []
+        self._monitor_dock_by_id: dict[str, MonitorDock] = {}
+        self.monitor_dock: MonitorDock | None = None
 
         self._setup_toolbar()
         # Глобально — доки занимают всю площадь окна вплотную к краям, так
@@ -1023,6 +1030,7 @@ class MainWindow(QMainWindow):
         # останется False — см. _native_frame_applied в __init__).
         if not self._native_frame_applied:
             self._native_frame_applied = enable_native_frame(self)
+        self._schedule_stale_tab_bar_hide()
 
     def changeEvent(self, event) -> None:
         if event.type() == QEvent.Type.WindowStateChange:
@@ -1111,12 +1119,14 @@ class MainWindow(QMainWindow):
             return
         self._reset_file_statuses()
 
-        screen_width, screen_height = self.monitor_dock.selected_size()
+        monitor_sizes = self._monitor_sizes()
+        screen_width, screen_height = monitor_sizes[0]
         network = SimulatorNetwork(
             on_print=self._log_network_print,
             on_error=self._log_network_error,
             screen_width=screen_width,
             screen_height=screen_height,
+            monitor_sizes=monitor_sizes,
             # Снимок на момент запуска — библиотека, включённая/выключенная
             # уже во время работающей симуляции, подхватится только со
             # следующего Run (как и остальная конфигурация сети).
@@ -1196,9 +1206,10 @@ class MainWindow(QMainWindow):
         current_sim = network.simulators.get(self.current_file_name)
         if current_sim is not None:
             self.output_dock.update_from_bank(current_sim.output_bank)
-            self.monitor_dock.screen_widget.update_screen(
-                current_sim.screen.commands, current_sim.screen.width, current_sim.screen.height
-            )
+            for index, dock in enumerate(self._monitor_docks):
+                if index < len(current_sim.screens):
+                    screen = current_sim.screens[index]
+                    dock.screen_widget.update_screen(screen.commands, screen.width, screen.height)
 
         self._update_speed_label()
 
@@ -1284,7 +1295,7 @@ class MainWindow(QMainWindow):
         project = Project.new_unsaved(name=t("project.unsaved_default_name"))
         self.project = project
         self.color_picker_dock.set_custom_palette(project.custom_palette)
-        self._load_monitor_size_silently(project.monitor_size)
+        self._sync_monitors_from_project(project)
         # Выбор файлов для запуска — состояние сессии, не проекта: у нового/
         # только что открытого проекта всегда начинаем с "Все файлы проекта".
         self.run_options_button.set_value("all")
@@ -1352,6 +1363,7 @@ class MainWindow(QMainWindow):
         # доходят до самых краёв) рисовали бы прямые углы поверх скруглённой
         # рамки из paintEvent.
         self._apply_window_mask()
+        self._schedule_stale_tab_bar_hide()
 
     def paintEvent(self, event) -> None:
         super().paintEvent(event)
@@ -1459,7 +1471,7 @@ class MainWindow(QMainWindow):
 
         self.project = project
         self.color_picker_dock.set_custom_palette(project.custom_palette)
-        self._load_monitor_size_silently(project.monitor_size)
+        self._sync_monitors_from_project(project)
         # Выбор файлов для запуска — состояние сессии, не проекта: у нового/
         # только что открытого проекта всегда начинаем с "Все файлы проекта".
         self.run_options_button.set_value("all")
@@ -1493,7 +1505,7 @@ class MainWindow(QMainWindow):
 
         self.project = project
         self.color_picker_dock.set_custom_palette(project.custom_palette)
-        self._load_monitor_size_silently(project.monitor_size)
+        self._sync_monitors_from_project(project)
         # Выбор файлов для запуска — состояние сессии, не проекта: у нового/
         # только что открытого проекта всегда начинаем с "Все файлы проекта".
         self.run_options_button.set_value("all")
@@ -1986,15 +1998,6 @@ class MainWindow(QMainWindow):
                 return False
         return self._write_files_with_elevation(files, remember_decline=True)
 
-    def _load_monitor_size_silently(self, size: list[int] | None) -> None:
-        """Загружает размер монитора из проекта, не сохраняя project.json:
-        это восстановление состояния, а не действие пользователя."""
-        self._loading_project = True
-        try:
-            self.monitor_dock.load_monitor_size(size)
-        finally:
-            self._loading_project = False
-
     def _save_current_file(self) -> None:
         """Сохраняет на диск текущий файл и метаданные проекта (project.json) —
         иначе конфигурация входов/связей файла осталась бы только в памяти и
@@ -2360,7 +2363,7 @@ class MainWindow(QMainWindow):
         self._refresh_run_options_ui()
 
     # ---- размер монитора (общепроектный, не привязан к файлу) ----
-    def _on_monitor_size_changed(self, width: int, height: int) -> None:
+    def _on_monitor_size_changed(self, width: int, height: int, monitor_id: str | None = None) -> None:
         """Как и `_on_custom_palette_changed` — сохраняется сразу (если у
         проекта уже есть папка на диске), а не по dirty-флагу файла.
         Дополнительно, в отличие от палитры, применяется «на горячую» к уже
@@ -2368,13 +2371,249 @@ class MainWindow(QMainWindow):
         перезапуска: `_start_simulation` и так использует этот же размер при
         следующем запуске, но пока сеть уже работает, менять размер в панели
         монитора не должно требовать Stop/Run."""
-        if self._network is not None:
-            self._network.set_screen_size(width, height)
         if self.project is None:
             return
-        self.project.monitor_size = [width, height]
+        config = None
+        if monitor_id is not None:
+            config = next((m for m in self.project.monitors if m.id == monitor_id), None)
+        if config is None and self.project.monitors:
+            config = self.project.monitors[0]
+        if config is not None:
+            config.width = width
+            config.height = height
+            self.project.monitor_size = [
+                self.project.monitors[0].width,
+                self.project.monitors[0].height,
+            ]
+        else:
+            self.project.monitor_size = [width, height]
+        self._update_monitor_panel()
+        if self._network is not None:
+            self._network.set_monitor_sizes(self._monitor_sizes())
         if self.project.path is not None and not self._loading_project:
             self._save_project_metadata()
+
+    def _monitor_sizes(self) -> list[tuple[int, int]]:
+        if self.project is not None and self.project.monitors:
+            return [(m.width, m.height) for m in self.project.monitors]
+        return [(SCREEN_WIDTH, SCREEN_HEIGHT)]
+
+    def _next_monitor_number(self) -> int:
+        numbers: list[int] = []
+        for config in (self.project.monitors if self.project is not None else []):
+            if config.id.startswith("monitor_"):
+                try:
+                    numbers.append(int(config.id.split("_", 1)[1]))
+                except ValueError:
+                    pass
+        return max(numbers, default=0) + 1
+
+    def _create_monitor_dock(self, config: MonitorConfig) -> MonitorDock:
+        dock = MonitorDock(
+            self,
+            monitor_id=config.id,
+            name=config.name,
+            width=config.width,
+            height=config.height,
+        )
+        dock.attach_input_dock(self.input_dock)
+        dock.sizeChanged.connect(
+            lambda width, height, monitor_id=config.id: self._on_monitor_size_changed(
+                width, height, monitor_id
+            )
+        )
+        dock.customSizesChanged.connect(self._refresh_monitor_resolution_selectors)
+        self.addDockWidget(Qt.DockWidgetArea.LeftDockWidgetArea, dock)
+        self.tabifyDockWidget(self.monitor_panel_dock, dock)
+        dock.setVisible(True)
+        self._monitor_docks.append(dock)
+        self._monitor_dock_by_id[config.id] = dock
+        self.view_menu.addAction(dock.toggleViewAction())
+        return dock
+
+    def _sync_monitors_from_project(self, project: Project | None) -> None:
+        """Пересоздаёт dock-окна мониторов по списку проекта."""
+        self._loading_project = True
+        try:
+            for dock in list(self._monitor_docks):
+                self.removeDockWidget(dock)
+                self.view_menu.removeAction(dock.toggleViewAction())
+                dock.deleteLater()
+            self._monitor_docks.clear()
+            self._monitor_dock_by_id.clear()
+            self.monitor_dock = None
+            QApplication.processEvents()
+
+            configs: list[MonitorConfig] = []
+            if project is not None:
+                configs = list(project.monitors)
+                if not configs and project.monitor_size:
+                    configs = [
+                        MonitorConfig(
+                            id="monitor_1",
+                            name="",
+                            width=project.monitor_size[0],
+                            height=project.monitor_size[1],
+                        )
+                    ]
+                if not configs:
+                    configs = [
+                        MonitorConfig(
+                            id="monitor_1",
+                            name="",
+                            width=SCREEN_WIDTH,
+                            height=SCREEN_HEIGHT,
+                        )
+                    ]
+                used_ids: set[str] = set()
+                for index, config in enumerate(configs, start=1):
+                    if not config.id or config.id in used_ids:
+                        config.id = f"monitor_{index}"
+                    used_ids.add(config.id)
+                    if not config.name:
+                        config.name = t("monitor.default_name", index=index)
+                project.monitors = configs
+                project.monitor_size = [configs[0].width, configs[0].height]
+            else:
+                configs = [
+                    MonitorConfig(
+                        id="monitor_1",
+                        name=t("monitor.default_name", index=1),
+                        width=SCREEN_WIDTH,
+                        height=SCREEN_HEIGHT,
+                    )
+                ]
+
+            for index, config in enumerate(configs):
+                dock = self._create_monitor_dock(config)
+                self._apply_monitor_touchscreen_config(
+                    dock, config.id, legacy_fallback=(index == 0)
+                )
+            self.monitor_dock = self._monitor_docks[0] if self._monitor_docks else None
+            self._update_monitor_panel()
+            if self.monitor_panel_dock is not None:
+                self.monitor_panel_dock.raise_()
+            self._schedule_stale_tab_bar_hide()
+        finally:
+            self._loading_project = False
+
+    def _update_monitor_panel(self) -> None:
+        if self.monitor_panel_dock is None:
+            return
+        monitors = []
+        for config in (self.project.monitors if self.project is not None else []):
+            monitors.append((config.id, config.name, config.width, config.height))
+        self.monitor_panel_dock.set_monitors(monitors)
+
+    def _on_add_monitor_requested(self, width: int, height: int) -> None:
+        if self.project is None:
+            return
+        number = self._next_monitor_number()
+        config = MonitorConfig(
+            id=f"monitor_{number}",
+            name=t("monitor.default_name", index=number),
+            width=width,
+            height=height,
+        )
+        self.project.monitors.append(config)
+        self.project.monitor_size = [
+            self.project.monitors[0].width,
+            self.project.monitors[0].height,
+        ]
+        dock = self._create_monitor_dock(config)
+        self._apply_monitor_touchscreen_config(dock, config.id)
+        self._update_monitor_panel()
+        if self._network is not None:
+            self._network.set_monitor_sizes(self._monitor_sizes())
+        if self.project.path is not None and not self._loading_project:
+            self._save_project_metadata()
+        dock.raise_()
+        self._schedule_stale_tab_bar_hide()
+
+    def _on_monitor_settings_requested(self, monitor_id: str) -> None:
+        dock = self._monitor_dock_by_id.get(monitor_id)
+        if dock is None:
+            return
+        dock.raise_()
+        dock.show_settings()
+
+    def _on_monitor_delete_requested(self, monitor_id: str) -> None:
+        dock = self._monitor_dock_by_id.get(monitor_id)
+        if dock is None or self.project is None:
+            return
+        config = next((m for m in self.project.monitors if m.id == monitor_id), None)
+        self.removeDockWidget(dock)
+        self.view_menu.removeAction(dock.toggleViewAction())
+        dock.deleteLater()
+        self._monitor_docks.remove(dock)
+        self._monitor_dock_by_id.pop(monitor_id, None)
+        if config is not None and config in self.project.monitors:
+            self.project.monitors.remove(config)
+        self.project.remove_monitor_touchscreen(monitor_id)
+        self.project.monitor_size = (
+            [self.project.monitors[0].width, self.project.monitors[0].height]
+            if self.project.monitors
+            else None
+        )
+        self.monitor_dock = self._monitor_docks[0] if self._monitor_docks else None
+        self._update_monitor_panel()
+        if self._network is not None:
+            self._network.set_monitor_sizes(self._monitor_sizes())
+        if self.project.path is not None and not self._loading_project:
+            self._save_project_metadata()
+        if self.monitor_dock is not None:
+            self.monitor_dock.raise_()
+        elif self.monitor_panel_dock is not None:
+            self.monitor_panel_dock.raise_()
+        self._schedule_stale_tab_bar_hide()
+
+    def _refresh_monitor_resolution_selectors(self) -> None:
+        if self.monitor_panel_dock is not None:
+            self.monitor_panel_dock.refresh_resolutions()
+        for dock in self._monitor_docks:
+            dock.refresh_resolutions()
+
+    def _find_active_dock_for_tab_bar(self, tab_bar: QTabBar):
+        index = tab_bar.currentIndex()
+        if index < 0:
+            return None
+        title = tab_bar.tabText(index)
+        for dock in [*self._docks, *self._monitor_docks]:
+            if dock.windowTitle() == title and dock.isVisible():
+                return dock
+        return None
+
+    def _hide_stale_dock_tab_bars(self) -> None:
+        """Прячет дублирующиеся QTabBar, которые Qt оставляет от старых
+        табифицированных групп (баг QMainWindow при нескольких группах)."""
+        for tab_bar in self.findChildren(QTabBar):
+            if tab_bar.parentWidget() is not self or tab_bar.count() < 2:
+                continue
+            active_dock = self._find_active_dock_for_tab_bar(tab_bar)
+            if active_dock is None:
+                continue
+            dock_rect = active_dock.geometry()
+            bar_rect = tab_bar.geometry()
+            is_current = (
+                bar_rect.x() == dock_rect.x()
+                and bar_rect.width() == dock_rect.width()
+                and bar_rect.y() == dock_rect.y() + dock_rect.height()
+            )
+            tab_bar.setVisible(is_current)
+
+    def _schedule_stale_tab_bar_hide(self) -> None:
+        QTimer.singleShot(0, self._hide_stale_dock_tab_bars)
+
+    def _apply_monitor_touchscreen_config(
+        self, dock: MonitorDock, monitor_id: str, *, legacy_fallback: bool = False
+    ) -> None:
+        if self.project is None or self.current_file_name is None:
+            dock.load_touchscreen_config(TouchscreenConfig())
+            return
+        config = self.project.get_monitor_touchscreen(self.current_file_name, monitor_id)
+        if legacy_fallback and config == TouchscreenConfig():
+            config = self.project.get_touchscreen(self.current_file_name)
+        dock.load_touchscreen_config(config)
 
     # ---- палитра ColorPickerDock (общепроектная, не привязана к файлу) ----
     def _on_custom_palette_changed(self, colors: list) -> None:
@@ -2402,9 +2641,10 @@ class MainWindow(QMainWindow):
         if simulator is None:
             return
         self.output_dock.update_from_bank(simulator.output_bank)
-        self.monitor_dock.screen_widget.update_screen(
-            simulator.screen.commands, simulator.screen.width, simulator.screen.height
-        )
+        for index, dock in enumerate(self._monitor_docks):
+            if index < len(simulator.screens):
+                screen = simulator.screens[index]
+                dock.screen_widget.update_screen(screen.commands, screen.width, screen.height)
 
     # ---- источники ввода: конфигурация привязана к текущему файлу ----
     def _sync_input_sources_to_project(self) -> None:
@@ -2421,7 +2661,11 @@ class MainWindow(QMainWindow):
         self.project.set_inputs(self.current_file_name, numbers, bools)
         output_numbers, output_bools = self.output_dock.names_state()
         self.project.set_output_names(self.current_file_name, output_numbers, output_bools)
-        self.project.set_touchscreen(self.current_file_name, TouchscreenConfig(**self.monitor_dock.touchscreen_state()))
+        for index, dock in enumerate(self._monitor_docks):
+            config = TouchscreenConfig(**dock.touchscreen_state())
+            self.project.set_monitor_touchscreen(self.current_file_name, dock.monitor_id, config)
+            if index == 0:
+                self.project.set_touchscreen(self.current_file_name, config)
 
     def _apply_input_sources_to_project(self) -> None:
         """Загружает конфигурацию входов текущего файла в док; для файлов
@@ -2429,18 +2673,24 @@ class MainWindow(QMainWindow):
         if self.project is None or self.current_file_name is None:
             self.input_dock.load_sources([], [])
             self.output_dock.load_names({}, {})
-            self.monitor_dock.load_touchscreen_config(TouchscreenConfig())
+            for dock in self._monitor_docks:
+                dock.load_touchscreen_config(TouchscreenConfig())
             return
         if self.current_file_name in self._library_tabs:
             self.input_dock.load_sources([], [])
             self.output_dock.load_names({}, {})
-            self.monitor_dock.load_touchscreen_config(TouchscreenConfig())
+            for dock in self._monitor_docks:
+                dock.load_touchscreen_config(TouchscreenConfig())
             return
         cfg = self.project.get_inputs(self.current_file_name)
         self.input_dock.load_sources(cfg.numbers, cfg.bools)
         output_names_cfg = self.project.get_output_names(self.current_file_name)
         self.output_dock.load_names(output_names_cfg.numbers, output_names_cfg.bools)
-        self.monitor_dock.load_touchscreen_config(self.project.get_touchscreen(self.current_file_name))
+        for index, dock in enumerate(self._monitor_docks):
+            config = self.project.get_monitor_touchscreen(self.current_file_name, dock.monitor_id)
+            if index == 0 and config == TouchscreenConfig():
+                config = self.project.get_touchscreen(self.current_file_name)
+            dock.load_touchscreen_config(config)
 
     # ---- библиотеки ----
     def _save_enabled_libraries(self) -> None:
@@ -2886,10 +3136,12 @@ class MainWindow(QMainWindow):
         input_dock.boolsDelayChanged.connect(self._on_input_bools_delay_changed)
         input_dock.sourcesEdited.connect(self._on_input_sources_edited)
 
-        monitor_dock = MonitorDock(self)
-        self.monitor_dock = monitor_dock
-        monitor_dock.attach_input_dock(input_dock)
-        monitor_dock.sizeChanged.connect(self._on_monitor_size_changed)
+        monitor_panel_dock = MonitorPanelDock(self)
+        self.monitor_panel_dock = monitor_panel_dock
+        monitor_panel_dock.addMonitorRequested.connect(self._on_add_monitor_requested)
+        monitor_panel_dock.monitorSettingsRequested.connect(self._on_monitor_settings_requested)
+        monitor_panel_dock.monitorDeleteRequested.connect(self._on_monitor_delete_requested)
+        monitor_panel_dock.customSizesChanged.connect(self._refresh_monitor_resolution_selectors)
 
         color_picker_dock = ColorPickerDock(self)
         self.color_picker_dock = color_picker_dock
@@ -2911,9 +3163,10 @@ class MainWindow(QMainWindow):
         self._register_dock(console_dock)
         self._register_dock(output_dock)
         self._register_dock(input_dock)
-        self._register_dock(monitor_dock)
+        self._register_dock(monitor_panel_dock)
         self._register_dock(color_picker_dock)
         self._register_dock(connections_dock)
+        self._sync_monitors_from_project(None)
 
     def _restore_standard_layout(self) -> None:
         """Обработчик "Вид → Восстановить стандартное расположение".
@@ -2931,6 +3184,7 @@ class MainWindow(QMainWindow):
             # Снимка ещё нет (не должно происходить в норме — _setup_docks
             # снимает его сразу после первичной сборки) — собираем как обычно.
             self._arrange_docks_standard()
+            self._sync_monitors_from_project(self.project)
             return
 
         # Снимаем "плавающесть" до restoreState — как и раньше, всплывающее
@@ -2946,6 +3200,7 @@ class MainWindow(QMainWindow):
         # явно закрыты крестиком — досовываем.
         for dock in self._docks:
             dock.setVisible(True)
+        self._sync_monitors_from_project(self.project)
 
     def _arrange_docks_standard(self) -> None:
         """Расставляет доки по стандартной раскладке с нуля: дерево проекта |
@@ -2961,7 +3216,7 @@ class MainWindow(QMainWindow):
         console_dock = self.console_dock
         output_dock = self.output_dock
         input_dock = self.input_dock
-        monitor_dock = self.monitor_dock
+        monitor_panel_dock = self.monitor_panel_dock
         color_picker_dock = self.color_picker_dock
         connections_dock = self.connections_dock
 
@@ -2972,7 +3227,7 @@ class MainWindow(QMainWindow):
             console_dock,
             output_dock,
             input_dock,
-            monitor_dock,
+            monitor_panel_dock,
             color_picker_dock,
             connections_dock,
         )
@@ -3019,7 +3274,7 @@ class MainWindow(QMainWindow):
         self.splitDockWidget(project_tree_dock, console_dock, Qt.Orientation.Vertical)
         self.splitDockWidget(project_tree_dock, editor_dock, Qt.Orientation.Horizontal)
         self.splitDockWidget(editor_dock, input_dock, Qt.Orientation.Horizontal)
-        self.splitDockWidget(console_dock, monitor_dock, Qt.Orientation.Horizontal)
+        self.splitDockWidget(console_dock, monitor_panel_dock, Qt.Orientation.Horizontal)
 
         # Верхний ряд: вывод-ввод-связи во вкладках (связи — тоже про сеть
         # каналов между файлами, логично рядом с вводом/выводом), нижний
@@ -3027,15 +3282,15 @@ class MainWindow(QMainWindow):
         # монитор), левая панель: дерево-библиотеки во вкладках.
         self.tabifyDockWidget(input_dock, output_dock)
         self.tabifyDockWidget(input_dock, connections_dock)
-        self.tabifyDockWidget(monitor_dock, color_picker_dock)
+        self.tabifyDockWidget(monitor_panel_dock, color_picker_dock)
         self.tabifyDockWidget(project_tree_dock, libraries_dock)
         input_dock.raise_()
-        monitor_dock.raise_()
+        monitor_panel_dock.raise_()
         project_tree_dock.raise_()
 
         self.resizeDocks([project_tree_dock, editor_dock, input_dock], [1, 3, 3], Qt.Orientation.Horizontal)
         self.resizeDocks([editor_dock, console_dock], [1, 1], Qt.Orientation.Vertical)
-        self.resizeDocks([console_dock, monitor_dock], [4, 3], Qt.Orientation.Horizontal)
+        self.resizeDocks([console_dock, monitor_panel_dock], [4, 3], Qt.Orientation.Horizontal)
 
     def _register_dock(self, dock) -> None:
         """Добавляет док в список и кнопку переключения его видимости в меню "Вид"."""

@@ -147,6 +147,69 @@ class TestLoad:
         network = SimulatorNetwork(lambda f, t: None, lambda f, t: None, 32, 32, enabled_libraries=frozenset({"lib"}))
         assert network._enabled_libraries == frozenset({"lib"})
 
+    def test_monitor_sizes_are_applied_to_every_simulator(self):
+        project = Project(name="p", files={"a.lua": TICK, "b.lua": TICK})
+        network, _, _ = make_network(project, monitor_sizes=[(32, 16), (64, 48)])
+        for simulator in network.simulators.values():
+            assert [(screen.width, screen.height) for screen in simulator.screens] == [(32, 16), (64, 48)]
+            assert (simulator.screen.width, simulator.screen.height) == (32, 16)
+            # Прокси — стабильный объект, не совпадающий с самим ScreenAPI.
+            assert simulator.screen is not simulator.screens[0]
+
+    def test_set_monitor_sizes_updates_all_simulators_and_next_load(self):
+        script = "function onDraw() screen.drawRectF(0, 0, 1, 1) end"
+        project = Project(name="p", files={"a.lua": script, "b.lua": script})
+        network, _, _ = make_network(project, monitor_sizes=[(32, 16), (64, 48)])
+        network.tick_all()
+        old_screens = {name: list(sim.screens) for name, sim in network.simulators.items()}
+        proxies = {name: sim.screen for name, sim in network.simulators.items()}
+        network.set_monitor_sizes([(32, 16), (128, 64), (16, 16)])
+        for name, simulator in network.simulators.items():
+            assert simulator.screen is proxies[name]
+            assert simulator.screens[0] is old_screens[name][0]
+            assert simulator.screens[1] is old_screens[name][1]
+            assert [(screen.width, screen.height) for screen in simulator.screens] == [
+                (32, 16), (128, 64), (16, 16),
+            ]
+            # 2-й монитор сменил размер — его команды сброшены; 1-й не менялся.
+            assert simulator.screens[1].commands == []
+        network.tick_all()  # tick_count == 1 → 1 % 3 == 1: рисует монитор 1
+        for simulator in network.simulators.values():
+            assert len(simulator.screens[0].commands) == 1
+            assert len(simulator.screens[1].commands) == 1
+        network.set_monitor_sizes([(48, 24)])
+        assert all(
+            [(screen.width, screen.height) for screen in simulator.screens] == [(48, 24)]
+            for simulator in network.simulators.values()
+        )
+        network.load(project.files)  # и для следующего запуска
+        assert all(
+            [(screen.width, screen.height) for screen in simulator.screens] == [(48, 24)]
+            for simulator in network.simulators.values()
+        )
+
+    def test_set_screen_size_resets_monitors_to_single_screen(self):
+        project = Project(name="p", files={"a.lua": TICK, "b.lua": TICK})
+        network, _, _ = make_network(project, monitor_sizes=[(32, 16), (64, 48)])
+        network.set_screen_size(80, 40)
+        for simulator in network.simulators.values():
+            assert [(screen.width, screen.height) for screen in simulator.screens] == [(80, 40)]
+            assert (simulator.screen.width, simulator.screen.height) == (80, 40)
+        assert network._monitor_sizes == [(80, 40)]
+
+    def test_monitors_are_queued_per_simulator(self):
+        project = Project(name="p", files={"a.lua": "function onDraw() screen.drawRectF(0, 0, 1, 1) end"})
+        network, _, _ = make_network(project, monitor_sizes=[(32, 16), (64, 48)])
+        simulator = network.simulators["a.lua"]
+        network.tick_all()  # монитор 0
+        network.tick_all()  # монитор 1
+        assert len(simulator.screens[0].commands) == 1
+        assert len(simulator.screens[1].commands) == 1
+        network.tick_all()  # снова монитор 0
+        assert len(simulator.screens[0].commands) == 1
+        assert len(simulator.screens[1].commands) == 1
+        assert simulator.tick_count == 3
+
 
 class TestRouting:
     def make_project(self, source, receiver_source="function onTick() end"):
