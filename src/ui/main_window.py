@@ -96,6 +96,7 @@ ICON_MAXIMIZE = ICONS_DIR / "maximize_24dp_E3E3E3_FILL0_wght400_GRAD0_opsz24.svg
 ICON_RESTORE = ICONS_DIR / "restore_24dp_E3E3E3_FILL0_wght400_GRAD0_opsz24.svg"
 ICON_CLOSE_WINDOW = ICONS_DIR / "close_24dp_E3E3E3_FILL0_wght400_GRAD0_opsz24.svg"
 ICON_DOWNLOAD = ICONS_DIR / "download_24dp_E3E3E3_FILL0_wght400_GRAD0_opsz24.svg"
+ICON_SETTINGS = ICONS_DIR / "settings_24dp_E3E3E3_FILL0_wght400_GRAD0_opsz24.svg"
 
 # Бейдж версии в тулбаре и кнопка обновления (см. _setup_version_badge).
 VERSION_BADGE_WIDTH = 70
@@ -331,6 +332,7 @@ class MainWindow(QMainWindow):
         self._setup_file_menu()
         self._setup_view_menu()
         self._setup_help_menu()
+        self._setup_settings_menu()
 
         # "Вид"/"Справка" изначально скрыты — появляются только пока раскрыта
         # вкладка "Файл" (см. _expand_file_tab/_collapse_file_tab). Видимость
@@ -386,23 +388,6 @@ class MainWindow(QMainWindow):
 
         file_menu.addSeparator()
 
-        settings_menu = file_menu.addMenu(t("menu.settings"))
-        language_menu = settings_menu.addMenu(t("menu.settings.language"))
-        self._language_actions: dict[str, object] = {}
-        language_group = QActionGroup(self)
-        language_group.setExclusive(True)
-        current_code = get_language()
-        for lang in available_languages():
-            action = language_menu.addAction(lang["name"])
-            action.setCheckable(True)
-            action.setChecked(lang["code"] == current_code)
-            action.setData(lang["code"])
-            language_group.addAction(action)
-            self._language_actions[lang["code"]] = action
-        language_group.triggered.connect(self._on_language_selected)
-
-        file_menu.addSeparator()
-
         exit_action = file_menu.addAction(t("menu.exit"))
         exit_action.triggered.connect(self.close)
 
@@ -424,18 +409,8 @@ class MainWindow(QMainWindow):
     def _setup_view_menu(self) -> None:
         self.view_menu = QMenu(t("menu.view"), self)
 
-        themes_menu = self.view_menu.addMenu(t("menu.view.themes"))
-        appearance_action = themes_menu.addAction(t("menu.view.appearance"))
-        appearance_action.triggered.connect(self._open_theme_settings)
-        highlight_action = themes_menu.addAction(t("menu.view.syntax"))
-        highlight_action.triggered.connect(self._open_highlight_settings)
-
-        self.view_menu.addSeparator()
-
         reset_layout_action = self.view_menu.addAction(t("menu.view.reset_layout"))
         reset_layout_action.triggered.connect(self._restore_standard_layout)
-
-        self.view_menu.addSeparator()
 
         self.view_button = view_button = QToolButton(self.toolbar)
         view_button.setText(t("menu.view"))
@@ -468,6 +443,49 @@ class MainWindow(QMainWindow):
         help_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
         help_button.setMenu(help_menu)
         self.help_action = self.toolbar.addWidget(help_button)
+
+    def _setup_settings_menu(self) -> None:
+        """Единое всплывающее меню настроек: язык, внешний вид, подсветка и
+        проверка обновлений. Кнопка-шестерёнка добавляется в тулбар справа
+        (см. _setup_run_controls)."""
+        self.settings_menu = settings_menu = QMenu(t("menu.settings"), self)
+        settings_menu.setObjectName("settingsMenu")
+
+        self.language_menu = language_menu = settings_menu.addMenu(t("menu.settings.language"))
+        self._language_actions: dict[str, object] = {}
+        language_group = QActionGroup(self)
+        language_group.setExclusive(True)
+        current_code = get_language()
+        for lang in available_languages():
+            action = language_menu.addAction(lang["name"])
+            action.setCheckable(True)
+            action.setChecked(lang["code"] == current_code)
+            action.setData(lang["code"])
+            language_group.addAction(action)
+            self._language_actions[lang["code"]] = action
+        language_group.triggered.connect(self._on_language_selected)
+        self.language_group = language_group
+
+        settings_menu.addSeparator()
+
+        self.appearance_action = settings_menu.addAction(t("menu.settings.appearance"))
+        self.appearance_action.triggered.connect(self._open_theme_settings)
+        self.highlight_action = settings_menu.addAction(t("menu.settings.syntax"))
+        self.highlight_action.triggered.connect(self._open_highlight_settings)
+
+        settings_menu.addSeparator()
+
+        self.check_updates_action = settings_menu.addAction(t("menu.settings.check_updates"))
+        self.check_updates_action.triggered.connect(lambda: self._check_for_updates(manual=True))
+
+        self.settings_button = settings_button = QToolButton(self.toolbar)
+        settings_button.setObjectName("settingsButton")
+        settings_button.setIcon(_icon(ICON_SETTINGS))
+        settings_button.setToolTip(t("menu.tooltip.settings"))
+        settings_button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonIconOnly)
+        settings_button.setFixedSize(_TOOLBAR_ICON_BUTTON_SIZE)
+        settings_button.setPopupMode(QToolButton.ToolButtonPopupMode.InstantPopup)
+        settings_button.setMenu(settings_menu)
 
     def _open_program_help(self) -> None:
         """Открывает окно «Справка → Помощь по программе» — тот же немодальный
@@ -795,6 +813,8 @@ class MainWindow(QMainWindow):
         self.run_options_button.setFixedSize(_TOOLBAR_ICON_BUTTON_SIZE)
         self.toolbar.addWidget(self.run_options_button)
 
+        self.toolbar.addWidget(self.settings_button)
+
         self._setup_window_controls()
 
         self._network: SimulatorNetwork | None = None
@@ -879,7 +899,7 @@ class MainWindow(QMainWindow):
 
     def _check_for_updates(self, manual: bool = False) -> None:
         """Проверяет наличие нового релиза на GitHub в фоновом потоке."""
-        if self._update_check_running:
+        if self._update_check_running or self._update_downloading:
             return
         self._update_check_running = True
         self._update_check_manual = manual

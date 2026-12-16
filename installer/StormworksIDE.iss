@@ -17,7 +17,7 @@
 ; exe в _internal — в защищённых папках Windows запретит запись.
 
 ; Версия должна совпадать с APP_VERSION в src/version.py (проверяется тестом).
-#define public AppVersion "1.1.1"
+#define public AppVersion "1.2.0"
 
 [Setup]
 AppId={{7B4A2E31-9C5D-4F6E-8A10-3D2B5C9E1F47}

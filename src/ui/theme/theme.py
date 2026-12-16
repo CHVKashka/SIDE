@@ -161,7 +161,7 @@ QToolBar QToolButton {
    горизонтальные 8px с каждой стороны внутри фиксированных 30x30
    (MainWindow._TOOLBAR_ICON_BUTTON_SIZE) оставляли под иконку куда меньше
    места по ширине, чем по высоте — отсюда и "сплющенный" вид. */
-#fileButton, #runOptionsButton, #runButton, #pauseButton,
+#fileButton, #runOptionsButton, #settingsButton, #runButton, #pauseButton,
 #minimizeButton, #maximizeButton, #closeButton {
     padding: 0px;
 }

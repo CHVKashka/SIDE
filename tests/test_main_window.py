@@ -927,3 +927,71 @@ class TestMonitorPanelAndMultiMonitor:
         ]
         texts = [tuple(tab_bar.tabText(i) for i in range(tab_bar.count())) for tab_bar in visible]
         assert len(texts) == len(set(texts))
+
+
+class TestSettingsMenu:
+    def test_settings_button_and_menu_exist(self, main_window, qapp):
+        from src.i18n import t
+
+        main_window.show()
+        qapp.processEvents()
+        assert main_window.settings_button.objectName() == "settingsButton"
+        assert main_window.settings_button.menu() is main_window.settings_menu
+        assert main_window.settings_button.toolTip() == t("menu.tooltip.settings")
+        assert main_window.settings_button.isVisible()
+        assert main_window.settings_menu.objectName() == "settingsMenu"
+        assert main_window.language_menu is not None
+        assert set(main_window._language_actions) == {"ru", "en"}
+        assert main_window.appearance_action.text() == t("menu.settings.appearance")
+        assert main_window.highlight_action.text() == t("menu.settings.syntax")
+        assert main_window.check_updates_action.text() == t("menu.settings.check_updates")
+
+    def test_language_theme_highlight_moved_out_of_old_menus(self, main_window):
+        from src.i18n import t
+
+        file_texts = [action.text() for action in main_window.file_menu.actions()]
+        view_texts = [action.text() for action in main_window.view_menu.actions()]
+        assert t("menu.settings") not in file_texts
+        assert t("menu.view.themes") not in view_texts
+        assert t("menu.view.appearance") not in view_texts
+        assert t("menu.view.syntax") not in view_texts
+        assert t("menu.view.reset_layout") in view_texts
+
+    def test_settings_menu_actions_open_dialogs(self, main_window, monkeypatch):
+        import src.ui.main_window as main_window_mod
+
+        calls = []
+
+        class FakeThemeDialog:
+            def __init__(self, *args, **kwargs):
+                calls.append("theme")
+
+            def exec(self):
+                return 0
+
+        class FakeHighlightDialog:
+            def __init__(self, *args, **kwargs):
+                calls.append("highlight")
+
+            def exec(self):
+                return 0
+
+        monkeypatch.setattr(main_window_mod, "ThemeSettingsDialog", FakeThemeDialog)
+        monkeypatch.setattr(main_window_mod, "HighlightSettingsDialog", FakeHighlightDialog)
+        main_window.appearance_action.trigger()
+        main_window.highlight_action.trigger()
+        assert calls == ["theme", "highlight"]
+
+    def test_check_updates_action_starts_manual_check(self, main_window, monkeypatch):
+        calls = []
+        monkeypatch.setattr(main_window, "_check_for_updates", lambda manual=False: calls.append(manual))
+        main_window.check_updates_action.trigger()
+        assert calls == [True]
+
+    def test_language_actions_are_checkable_and_current_checked(self, main_window):
+        from src.i18n import get_language
+
+        current = get_language()
+        for code, action in main_window._language_actions.items():
+            assert action.isCheckable()
+            assert action.isChecked() == (code == current)
