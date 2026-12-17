@@ -540,3 +540,72 @@ class TestLineEditingActions:
         cursor_in(editor, 2)
         editor.show_completion()
         assert editor._completer.popup().isVisible()
+
+
+class TestOccurrenceHighlight:
+    """Подсветка всех вхождений слова под курсором/выделенного слова."""
+
+    @staticmethod
+    def starts(editor: CodeEditor) -> list[int]:
+        return [selection.cursor.selectionStart() for selection in editor._occurrence_selections]
+
+    @staticmethod
+    def highlighted_texts(editor: CodeEditor) -> list[str]:
+        text = editor.toPlainText()
+        return [
+            text[selection.cursor.selectionStart():selection.cursor.selectionEnd()]
+            for selection in editor._occurrence_selections
+        ]
+
+    def test_word_under_cursor_highlights_other_occurrences(self, editor):
+        editor.setPlainText("cid = 1\nprint(cid)\nx = cid\n")
+        cursor_in(editor, 0)
+        # Слово под курсором подсвечивается наравне с остальными вхождениями —
+        # как в VS Code; реального выделения у него нет, поэтому пропускать нечего.
+        assert self.highlighted_texts(editor) == ["cid", "cid", "cid"]
+
+    def test_selected_word_highlights_its_occurrences(self, editor):
+        editor.setPlainText("alpha beta\nalpha gamma\nbeta alpha\n")
+        cursor_in(editor, 0, 5)
+        assert self.highlighted_texts(editor) == ["alpha", "alpha"]
+
+    def test_whole_word_only_inside_other_identifiers(self, editor):
+        editor.setPlainText("cid = 1\nlocal cid2 = 2\nlocal selectedTargetID = cid2 + cid\n")
+        cursor_in(editor, 0)
+        # `cid2` и `selectedTargetID` — другие идентификаторы, их не трогаем.
+        assert self.highlighted_texts(editor) == ["cid", "cid"]
+
+    def test_case_differences_are_not_highlighted(self, editor):
+        editor.setPlainText("cid = 1\nCID = 2\nprint(cid)\n")
+        cursor_in(editor, 0)
+        assert self.highlighted_texts(editor) == ["cid", "cid"]
+
+    def test_current_selection_is_not_duplicated(self, editor):
+        editor.setPlainText("abc abc\n")
+        cursor_in(editor, 0, 3)
+        assert self.starts(editor) == [4]
+
+    def test_no_highlight_for_long_or_multiline_selection(self, editor):
+        editor.setPlainText("one two\nthree four\n")
+        cursor_in(editor, 0, len("one two\nthree"))
+        assert self.starts(editor) == []
+
+    def test_single_character_word_is_not_highlighted(self, editor):
+        editor.setPlainText("for i = 1, 3 do x = i end\n")
+        cursor_in(editor, 5)
+        assert self.starts(editor) == []
+
+    def test_highlight_is_cleared_for_punctuation(self, editor):
+        editor.setPlainText("a = (1)\nb = (2)\n")
+        cursor_in(editor, 4)
+        assert self.starts(editor) == []
+
+    def test_occurrence_selections_do_not_erase_search_highlight(self, editor):
+        editor.setPlainText("cid = 1\ncid = 2\n")
+        search_selection = editor._current_line_selection()
+        editor.set_search_selections([search_selection])
+        cursor_in(editor, 0)
+        editor._apply_extra_selections()
+        # Текущая строка + совпадение поиска + вхождение — списки не затирают
+        # друг друга (всё уходит в один setExtraSelections).
+        assert len(editor.extraSelections()) == 1 + 1 + 2  # строка + поиск + два вхождения

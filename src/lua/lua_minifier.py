@@ -19,6 +19,11 @@
   `name:field`). Имена Stormworks-колбэков, stdlib и поля чужих/локальных
   таблиц не трогаются.
 * `hard=False` — только сжатие пробелов/комментариев.
+* `hard=True` дополнительно выносит в короткие локальные алиасы библиотечные
+  глобали и их часто вызываемые члены: `local a,b,c=input,output,output.setNumber`
+  в начале чанка — так `output.setNumber(1, x)` превращается в `c(1,x)`.
+  Само имя `output.setNumber` при этом не переименовывается (API Stormworks
+  остаётся рабочим), а алиасы добавляются, только если реально экономят байты.
 
 Осторожность: переименование глобалей рассчитано на итоговый самодостаточный
 файл. Если тот же глобальный идентификатор используется в другом файле
@@ -58,6 +63,22 @@ RESERVED = KEYWORDS | frozenset(
 
 _LONG_BRACKET = re.compile(r"\[(=*)\[")
 
+# Глобалы, которые разрешено выносить в короткие локальные алиасы
+# (`local a=math`). Это заведомо доступные на момент загрузки чанка
+# read-only таблицы/функции: подмена ссылки на них коротким именем ничего не
+# меняет по смыслу. Имена колбэков (`onTick`, `httpReply`) и `_G`/`_ENV` сюда
+# сознательно не входят: их значение файл может объявлять сам.
+ALIASABLE_GLOBALS = frozenset(
+    {
+        # API Stormworks
+        "input", "output", "property", "screen", "map", "async",
+        # стандартная библиотека (только то, что точно не переопределяется)
+        "math", "string", "table", "coroutine", "bit", "bit32", "utf8", "os", "io",
+        "print", "pairs", "ipairs", "next", "select", "type", "tostring", "tonumber",
+        "error", "assert", "pcall", "xpcall", "rawget", "rawset", "rawequal", "unpack",
+    }
+)
+
 # Токены, которые МОГУТ завершать выражение — после них стык `(`/строки на
 # следующей строке опасен (Lua склеит их в вызов).
 _EXPR_END = frozenset({"name", "number", "string", ")", "]", "}", "..."})
@@ -89,11 +110,16 @@ def _iter_short_names():
 
 class _ShortNames:
     """Генератор коротких имён (a, b, ..., z, aa, ...), не пересекающихся с
-    reserved и уже выданными."""
+    reserved, именами самого исходника и уже выданными.
 
-    def __init__(self):
+    Имена исходника резервируются целиком: алиасы библиотек (`local a=math`)
+    объявляются в самом начале чанка, и объявленная ниже `local a` затенила бы
+    такой алиас для всего оставшегося кода. Проще вообще не выдавать имена,
+    которые в файле встречаются."""
+
+    def __init__(self, reserved=()):
         self._iterator = _iter_short_names()
-        self._used = set(RESERVED)
+        self._used = set(RESERVED) | set(reserved)
 
     def next(self) -> str:
         for name in self._iterator:
@@ -350,16 +376,152 @@ def _collect_global_decls(tokens) -> set[str]:
     return decls
 
 
+def _reference_counts(tokens) -> dict[str, int]:
+    """Сколько раз каждое имя встречается как ССЫЛКА — обращения к полям
+    (`t.name`, `t:name`) не считаются: они не переименовываются и алиасами не
+    заменяются."""
+    counts: dict[str, int] = {}
+    for index, (kind, value, _line) in enumerate(tokens):
+        if kind != "name":
+            continue
+        prev = tokens[index - 1] if index else None
+        if prev is not None and prev[0] == "symbol" and prev[1] in (".", ":"):
+            continue
+        counts[value] = counts.get(value, 0) + 1
+    return counts
+
+
+def _assigned_names(tokens) -> set[str]:
+    """Имена, которым в файле что-то присваивают (`name = ...`, `local name`,
+    `function name`, поле-ключ `{name = ...}`). Такие имена не алиасим:
+    алиас запомнил бы значение на момент загрузки чанка, а файл его меняет."""
+    assigned: set[str] = set()
+    total = len(tokens)
+    for index, (kind, value, _line) in enumerate(tokens):
+        if kind != "name":
+            continue
+        prev = tokens[index - 1] if index else None
+        if prev is not None and prev[0] == "symbol" and prev[1] in (".", ":"):
+            continue
+        nxt = tokens[index + 1] if index + 1 < total else None
+        if nxt is not None and nxt[0] == "symbol" and nxt[1] == "=":
+            assigned.add(value)
+        elif prev is not None and prev[0] == "name" and prev[1] in ("local", "function"):
+            assigned.add(value)
+    return assigned
+
+
+def _member_call_counts(tokens) -> dict[tuple[str, str], int]:
+    """Сколько раз встречается вызов вида `receiver.field(...)` для
+    библиотечных глобалей: ключ — (объект, поле), значение — количество.
+    Считаются только СРАЗУ вызываемые поля: `local f = math.floor` — это
+    ссылка на функцию, а не вызов, и такие места алиас не трогает."""
+    counts: dict[tuple[str, str], int] = {}
+    total = len(tokens)
+    for index in range(total - 3):
+        kind, value, _line = tokens[index]
+        if kind != "name" or value not in ALIASABLE_GLOBALS:
+            continue
+        prev = tokens[index - 1] if index else None
+        if prev is not None and prev[0] == "symbol" and prev[1] in (".", ":"):
+            continue
+        dot = tokens[index + 1]
+        field = tokens[index + 2]
+        call = tokens[index + 3]
+        if dot[0] != "symbol" or dot[1] != "." or field[0] != "name":
+            continue
+        if call[0] != "symbol" or call[1] != "(":
+            continue
+        key = (value, field[1])
+        counts[key] = counts.get(key, 0) + 1
+    return counts
+
+
+def _plan_aliases(tokens, names, no_rename, declared):
+    """Подбирает алиасы, которые реально экономят байты:
+
+    * библиотечные глобали — `local a=math`;
+    * их часто вызываемые члены — `local b=output.setNumber`, после чего
+      `output.setNumber(1, x)` печатается как `b(1,x)`.
+
+    Возвращает `(global_alias, member_alias)`: имя -> алиас и
+    (объект, поле) -> алиас. Объявление алиаса стоит длину выражения плюс
+    `local `, `=` и разделитель, поэтому фильтр — строгая окупаемость.
+    """
+    blocked = set(no_rename) | set(declared) | _assigned_names(tokens)
+    member_calls = _member_call_counts(tokens)
+    member_alias: dict[tuple[str, str], str] = {}
+    for (receiver, field), count in sorted(member_calls.items()):
+        if receiver in blocked:
+            continue
+        expr = f"{receiver}.{field}"
+        # Предварительная оценка по одному символу (имена идут a,b,c,...):
+        # нерабочие варианты не должны тратить дефицитные короткие имена.
+        if count * (len(expr) - 1) <= len(expr) + 8:
+            continue
+        short = names.next()
+        if count * (len(expr) - len(short)) > len(expr) + len(short) + 7:
+            member_alias[(receiver, field)] = short
+
+    counts = _reference_counts(tokens)
+    # Обращения, которые станут алиасом члена, приёмник больше не упоминают —
+    # иначе выгода от алиаса самого объекта (`local a=output`) завышается.
+    for (receiver, _field), count in member_calls.items():
+        if (receiver, _field) in member_alias and receiver in counts:
+            counts[receiver] -= count
+    global_alias: dict[str, str] = {}
+    for name in sorted(counts, key=lambda item: (-counts[item] * len(item), item)):
+        if name not in ALIASABLE_GLOBALS or name in blocked or counts[name] <= 0:
+            continue
+        if counts[name] * (len(name) - 1) <= len(name) + 8:
+            continue
+        short = names.next()
+        if counts[name] * (len(name) - len(short)) > len(name) + len(short) + 7:
+            global_alias[name] = short
+    return global_alias, member_alias
+
+
+def _alias_preamble(global_alias, member_alias) -> str:
+    """Объявления алиасов в начале чанка: `local a,b,c=math,output,output.setNumber;`.
+
+    Синтаксис Lua — сначала список имён, потом ОДИН `=` и список значений
+    (`local a=math,b=output` — ошибка разбора), поэтому имена и выражения
+    печатаются двумя отдельными группами. Инициализаторы вычисляются до
+    появления новых локальных имён, то есть `output.setNumber` тут — ещё
+    глобальная таблица API, а не свежий алиас. Точка с запятой отделяет
+    объявления от первого токена кода: в режиме «в одну строку» переноса
+    строки там нет."""
+    shorts: list[str] = []
+    exprs: list[str] = []
+    for name, short in global_alias.items():
+        shorts.append(short)
+        exprs.append(name)
+    for (receiver, field), short in member_alias.items():
+        shorts.append(short)
+        exprs.append(f"{receiver}.{field}")
+    if not shorts:
+        return ""
+    return f"local {','.join(shorts)}={','.join(exprs)};"
+
+
 class _HardEmitter:
     """Применяет переименования при обходе токенов. `transform` совместим с
     `_emit_tokens`. Области видимости отслеживаются по блокам Lua (функции,
     циклы for/while, ветки if, блоки do, repeat)."""
 
-    def __init__(self, tokens, globals_map, no_rename, names):
+    def __init__(self, tokens, globals_map, no_rename, names, alias_map=None, member_alias=None):
         self.tokens = tokens
         self.globals_map = globals_map
         self.no_rename = no_rename
         self.names = names
+        # Алиасы библиотечных глобалей (`math` -> `a`) и их членов
+        # (`output.setNumber` -> `b`). В отличие от `globals_map`, поля
+        # алиасированных имён НЕ переименовываются — это чужой API.
+        self.alias_map = alias_map or {}
+        self.member_alias = member_alias or {}
+        # Индексы токенов, которые при выводе выбрасываются: `.` и имя поля
+        # в уже заменённом на алиас вызове `recv.field(`.
+        self.drop: set[int] = set()
         self.scopes = [{}]
         self.block_kinds = []
         self.field_renames = {}
@@ -400,7 +562,31 @@ class _HardEmitter:
             self.field_renames[key] = self.names.next()
         self.pending_field[field_index] = self.field_renames[key]
 
+    def _member_alias_at(self, index, receiver):
+        """Короткий алиас для вызова `receiver.field(...)`:
+        `output.setNumber(1, x)` -> `b(1,x)`. Возвращает имя алиаса и помечает
+        токены `.` и `field` на удаление; None — если этот вызов не алиасится
+        (не вызов, другое поле, приёмник затенён локальной переменной)."""
+        if not self.member_alias or index + 3 >= len(self.tokens):
+            return None
+        dot = self.tokens[index + 1]
+        field = self.tokens[index + 2]
+        call = self.tokens[index + 3]
+        if dot[0] != "symbol" or dot[1] != "." or field[0] != "name":
+            return None
+        if call[0] != "symbol" or call[1] != "(":
+            return None
+        alias = self.member_alias.get((receiver, field[1]))
+        if alias is None:
+            return None
+        self.drop.add(index + 1)
+        self.drop.add(index + 2)
+        return alias
+
     def transform(self, index, kind, value, line):
+        if index in self.drop:
+            return ""
+
         if self.deferred_repeat_pop and line > self.repeat_until_line:
             if index == 0 or self.tokens[index - 1][1] not in _CONTINUE:
                 if len(self.scopes) > 1:
@@ -467,6 +653,9 @@ class _HardEmitter:
             return None
         short = self._local_short(value)
         if short is None:
+            member_short = self._member_alias_at(index, value)
+            if member_short is not None:
+                return member_short
             gshort = self.globals_map.get(value)
             if gshort is not None:
                 short = gshort
@@ -475,6 +664,8 @@ class _HardEmitter:
                     nxt2 = self.tokens[index + 2] if index + 2 < len(self.tokens) else None
                     if nxt2 and nxt2[0] == "name":
                         self._schedule_field(value, index + 2)
+            else:
+                short = self.alias_map.get(value)
         if self.constructor:
             self.constructor[-1] = False
         return short
@@ -565,11 +756,25 @@ def minify_lua(text: str, *, hard: bool = False, line_breakers: bool = True) -> 
     if not hard:
         return _emit_tokens(tokens, line_breakers, lambda index, kind, value, line: None)
 
-    names = _ShortNames()
+    plain = _minify_hard(tokens, line_breakers, use_aliases=False)
+    aliased = _minify_hard(tokens, line_breakers, use_aliases=True)
+    # Окупаемость алиасов считается по токенам, а затенённые в файле имена
+    # могут съесть часть экономии — если с алиасами текст всё же длиннее,
+    # отдаём вариант без них (минификатор не должен увеличивать файл).
+    return aliased if len(aliased) < len(plain) else plain
+
+
+def _minify_hard(tokens, line_breakers, *, use_aliases: bool) -> str:
+    """Один проход hard-режима: переименование + (опционально) алиасы."""
+    source_names = {value for kind, value, _line in tokens if kind == "name"}
+    names = _ShortNames(source_names)
     no_rename = _shorthand_keys(tokens)
-    globals_map = {}
-    for name in _collect_global_decls(tokens):
-        if name not in no_rename:
-            globals_map[name] = names.next()
-    emitter = _HardEmitter(tokens, globals_map, no_rename, names)
-    return _emit_tokens(tokens, line_breakers, emitter.transform)
+    declared = {name for name in _collect_global_decls(tokens) if name not in no_rename}
+    globals_map = {name: names.next() for name in sorted(declared)}
+    alias_map: dict[str, str] = {}
+    member_alias: dict[tuple[str, str], str] = {}
+    if use_aliases:
+        alias_map, member_alias = _plan_aliases(tokens, names, no_rename, declared)
+    emitter = _HardEmitter(tokens, globals_map, no_rename, names, alias_map, member_alias)
+    body = _emit_tokens(tokens, line_breakers, emitter.transform)
+    return _alias_preamble(alias_map, member_alias) + body

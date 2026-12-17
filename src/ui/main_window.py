@@ -1228,6 +1228,12 @@ class MainWindow(QMainWindow):
             self.run_button.setChecked(False)
             return
         self._reset_file_statuses()
+        # «Очищать при перезапуске» (настройка консоли, по умолчанию включена):
+        # каждый новый запуск начинается с чистой консоли. Чистим ДО создания
+        # сети и ДО сообщения «Симуляция запущена», чтобы ошибки этого запуска
+        # (в том числе ошибки компиляции) остались видны.
+        if self.console_dock.clear_on_restart():
+            self.console_dock.clear_all_tabs()
 
         monitor_sizes = self._monitor_sizes()
         screen_width, screen_height = monitor_sizes[0]

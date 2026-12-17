@@ -688,3 +688,66 @@ class TestConnectionsDock:
         )
         qapp.processEvents()
         assert (h.value(), v.value()) != before
+
+
+class TestEditorDockCharCounter:
+    """Счётчик символов — только индикатор: он не мешает редактировать код и
+    не обрезает его сверх лимита Stormworks."""
+
+    @pytest.fixture
+    def dock(self):
+        from src.modules.editor_dock import EditorDock
+
+        return EditorDock()
+
+    def test_counter_shows_length_against_limit(self, dock):
+        from src.modules.editor_dock import CHAR_LIMIT
+
+        dock.editor.setPlainText("x = 1\n")
+        assert dock.char_count.text() == f"6 / {CHAR_LIMIT}"
+        assert not dock.char_count.property("overLimit")
+
+    def test_over_limit_only_marks_the_counter_and_keeps_the_text(self, dock):
+        from src.modules.editor_dock import CHAR_LIMIT
+
+        dock.editor.setPlainText("x" * (CHAR_LIMIT + 10))
+        assert dock.char_count.property("overLimit") is True
+        # Текст не обрезан и редактор доступен для правки.
+        assert len(dock.editor.toPlainText()) == CHAR_LIMIT + 10
+        assert not dock.editor.isReadOnly()
+        dock.editor.moveCursor(QTextCursor.MoveOperation.End)
+        dock.editor.insertPlainText("y")
+        assert len(dock.editor.toPlainText()) == CHAR_LIMIT + 11
+
+
+class TestLogDockClearOnRestart:
+    """Настройка консоли «Очищать при перезапуске» (по умолчанию включена)."""
+
+    @pytest.fixture
+    def dock(self):
+        return LogDock()
+
+    def test_enabled_by_default(self, dock):
+        assert dock.clear_on_restart_check.isChecked() is True
+        assert dock.clear_on_restart() is True
+
+    def test_choice_is_persisted_and_restored(self, dock):
+        from src.modules.log_dock import CLEAR_ON_RESTART_SETTING
+        from src.ui.settings import get_settings
+
+        dock.clear_on_restart_check.setChecked(False)
+        assert str(get_settings().value(CLEAR_ON_RESTART_SETTING)).lower() in ("false", "0")
+        reopened = LogDock()
+        assert reopened.clear_on_restart() is False
+        reopened.clear_on_restart_check.setChecked(True)
+        assert LogDock().clear_on_restart() is True
+
+    def test_clear_all_tabs_keeps_tabs_but_wipes_text(self, dock):
+        dock.ensure_tab("main.lua")
+        dock.append_message("terminal line")
+        dock.append_message("script line", tab="main.lua")
+        dock.clear_all_tabs()
+        assert dock.tab_names() == ["Terminal", "main.lua"]
+        assert dock.tab_text("Terminal") == ""
+        assert dock.tab_text("main.lua") == ""
+

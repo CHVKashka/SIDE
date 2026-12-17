@@ -352,7 +352,7 @@ QTabBar::tab:hover {
 
 QTabBar::close-button {
     image: url($close_icon);
-    subcontrol-position: left;
+    subcontrol-position: right;
     subcontrol-origin: padding;
     width: 16px;
     height: 16px;

@@ -273,3 +273,117 @@ class TestHardRenamingOfGlobalTableFields:
     def test_same_output_as_original(self, name):
         source = PROGRAMS[name]
         assert run(minify_lua(source, hard=True, line_breakers=False)) == run(source), name
+
+
+# Программа, где библиотечные вызовы встречаются достаточно часто, чтобы
+# алиасы (`local a=input.getNumber`) окупились: у одиночных вызовов объявление
+# алиаса длиннее самого обращения и добавлять его незачем.
+ALIAS_PROGRAM = (
+    "function onTick()\n"
+    "  local a = math.floor(input.getNumber(1))\n"
+    "  local b = math.floor(input.getNumber(2))\n"
+    "  output.setNumber(1, a)\n"
+    "  output.setNumber(2, b)\n"
+    "  output.setNumber(3, a + b)\n"
+    "  output.setBool(1, input.getBool(1))\n"
+    "  output.setBool(2, input.getBool(2))\n"
+    "  local c = math.sin(a) + math.cos(b)\n"
+    "  print(c)\n"
+    "end\n"
+)
+
+# Заглушки API Stormworks для проверки поведения без настоящего Simulator:
+# реальные объекты input/output — Python-классы, здесь достаточно Lua-таблиц.
+API_STUBS = (
+    "input = {getNumber = function(c) return c * 2.5 end,"
+    " getBool = function(c) return c % 2 == 1 end}\n"
+    "output = {setNumber = function(c, v) print('N' .. c .. '=' .. v) end,"
+    " setBool = function(c, v) print('B' .. c .. '=' .. tostring(v)) end}\n"
+)
+
+
+def run_with_api(source: str) -> list[str]:
+    """Печатает скрипт после одной загрузки и одного тика при заглушках API."""
+    out: list[str] = []
+    runtime = LuaRuntime(on_print=out.append)
+    runtime.execute(API_STUBS)
+    runtime.execute(source)
+    runtime.call_if_exists("onTick")
+    return out
+
+
+class TestHardAliases:
+    """`hard=True` выносит библиотечные глобали и частые вызовы в алиасы."""
+
+    def test_frequent_calls_are_replaced_by_aliases(self):
+        minified = minify_lua(ALIAS_PROGRAM, hard=True, line_breakers=False)
+        preamble, _, body = minified.partition(";")
+        assert preamble.startswith("local "), minified
+        # Сами имена API остаются в тексте — но только в объявлениях алиасов.
+        assert "output.setNumber" in preamble
+        assert "output.setNumber" not in body
+        assert "input.getNumber" not in body
+        assert "input.getBool" not in body
+
+    def test_single_calls_are_not_aliased(self):
+        # Один вызов в каждой функции: объявление алиаса не окупается.
+        source = "function onTick() output.setNumber(1, 1) end"
+        minified = minify_lua(source, hard=True, line_breakers=False)
+        assert not minified.startswith("local ")
+        assert "output.setNumber" in minified
+
+    def test_aliased_program_behaves_like_the_original(self):
+        assert run_with_api(minify_lua(ALIAS_PROGRAM, hard=True, line_breakers=False)) == run_with_api(ALIAS_PROGRAM)
+        assert run_with_api(minify_lua(ALIAS_PROGRAM, hard=True, line_breakers=True)) == run_with_api(ALIAS_PROGRAM)
+
+    def test_aliases_work_with_the_real_stormworks_api(self):
+        """Алиас `local b=output.setNumber` — это ссылка на bound-метод
+        Python-объекта API (настоящий Simulator), а не Lua-функция: проверяем,
+        что такие вызовы работают и пишут в те же каналы."""
+        from src.engine.runtime.simulator import Simulator
+
+        def run_and_dump(source):
+            errors: list[str] = []
+            simulator = Simulator(on_error=errors.append, on_print=lambda _t: None, filename="main.lua")
+            assert simulator.load(source), errors
+            simulator.tick()
+            numbers = dict(enumerate(simulator.output_bank.numbers, start=1))
+            bools = dict(enumerate(simulator.output_bank.bools, start=1))
+            return numbers, bools
+
+        expected = run_and_dump(ALIAS_PROGRAM)
+        for line_breakers in (True, False):
+            minified = minify_lua(ALIAS_PROGRAM, hard=True, line_breakers=line_breakers)
+            assert run_and_dump(minified) == expected, minified
+
+    def test_shadowing_parameter_keeps_original_call(self):
+        """Если приёмник — параметр (`function read(input)`), подменять его
+        алиасом нельзя: внутри функции это уже не таблица API."""
+        source = (
+            "function read(input)\n"
+            "  return input.getNumber(1)\n"
+            "end\n"
+            "function onTick()\n"
+            "  output.setNumber(1, read(input))\n"
+            "  output.setNumber(2, read(input))\n"
+            "  output.setNumber(3, read(input))\n"
+            "end\n"
+        )
+        minified = minify_lua(source, hard=True, line_breakers=False)
+        # Вызов остался обращением к полю параметра (сам параметр переименован),
+        # но в алиас `input.getNumber` он не превратился — иначе внутрь `read`
+        # подставлялся бы метод глобальной таблицы API вместо переданной.
+        assert "input.getNumber" not in minified
+        assert run_with_api(minified) == run_with_api(source)
+
+    def test_reserved_names_stay_reachable_for_the_api(self):
+        """Алиасы не переименовывают API: `input`/`output`/`math` остаются в
+        объявлениях алиасов, колбэк `onTick` — как есть."""
+        minified = minify_lua(ALIAS_PROGRAM, hard=True, line_breakers=False)
+        for name in ("input", "output", "onTick"):
+            assert re.search(rf"(?<![A-Za-z0-9_]){name}(?![A-Za-z0-9_])", minified), name
+        assert run_with_api(minified) == run_with_api(ALIAS_PROGRAM)
+
+    @pytest.mark.parametrize("hard, line_breakers", HARD_MODES, ids=MODE_IDS[2:])
+    def test_aliases_never_make_the_file_longer(self, hard, line_breakers):
+        assert len(minify_lua(ALIAS_PROGRAM, hard=hard, line_breakers=line_breakers)) < len(ALIAS_PROGRAM)

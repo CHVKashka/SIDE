@@ -3,6 +3,7 @@ from dataclasses import dataclass, field
 from PyQt6.QtCore import Qt
 from PyQt6.QtGui import QColor, QKeySequence, QShortcut, QTextCharFormat, QTextCursor, QTextDocument
 from PyQt6.QtWidgets import (
+    QCheckBox,
     QHBoxLayout,
     QLabel,
     QLineEdit,
@@ -24,6 +25,10 @@ DEFAULT_PAUSE_COLOR = "#FF671D"
 DEFAULT_LINE_LIMIT = 100
 LINE_LIMIT_MIN = 1
 LINE_LIMIT_MAX = 100000
+
+# Настройка «Очищать при перезапуске»: включена по умолчанию — каждый новый
+# запуск симуляции начинается с чистой консоли (см. MainWindow._start_simulation).
+CLEAR_ON_RESTART_SETTING = "LogDock/clear_on_restart"
 
 # Цвета подсветки найденных совпадений в консоли.
 SEARCH_CURRENT_BG = "#2E5395"
@@ -103,6 +108,12 @@ class LogDock(BaseDockWidget):
         self.clear_button.clicked.connect(self.clear_active_tab)
         controls_row.addWidget(self.clear_button)
 
+        self.clear_on_restart_check = QCheckBox(t("log.clear_on_restart"), self.content)
+        self.clear_on_restart_check.setToolTip(t("log.clear_on_restart_tooltip"))
+        self.clear_on_restart_check.setChecked(self._load_clear_on_restart())
+        self.clear_on_restart_check.toggled.connect(self._on_clear_on_restart_toggled)
+        controls_row.addWidget(self.clear_on_restart_check)
+
         controls_row.addStretch()
 
         self.search_button = QPushButton(t("log.search"), self.content)
@@ -167,6 +178,30 @@ class LogDock(BaseDockWidget):
     def clear_active_tab(self) -> None:
         """Очищает содержимое активной вкладки консоли."""
         self.clear_tab()
+
+    def clear_all_tabs(self) -> None:
+        """Очищает содержимое ВСЕХ вкладок консоли (Terminal и вкладки
+        скриптов) — используется настройкой «Очищать при перезапуске».
+        Вкладки при этом остаются на месте, стирается только их текст."""
+        for name in list(self._tabs):
+            self.clear_tab(name)
+
+    def clear_on_restart(self) -> bool:
+        """Включена ли настройка «Очищать при перезапуске» (по умолчанию —
+        да): при каждом новом запуске симуляции консоль очищается."""
+        return self.clear_on_restart_check.isChecked()
+
+    def _load_clear_on_restart(self) -> bool:
+        """Читает настройку из QSettings. INI-хранилище возвращает значение
+        строкой ("true"/"false" или "1"/"0"), поэтому строки разбираются
+        явно; отсутствие ключа — включено (заводское значение)."""
+        raw = self.settings.value(CLEAR_ON_RESTART_SETTING, True)
+        if isinstance(raw, bool):
+            return raw
+        return str(raw).strip().lower() not in ("false", "0", "", "no")
+
+    def _on_clear_on_restart_toggled(self, checked: bool) -> None:
+        self.settings.setValue(CLEAR_ON_RESTART_SETTING, bool(checked))
 
     def clear_tab(self, name: str | None = None) -> None:
         tab = self._active_tab if name is None else self._tabs.get(name)

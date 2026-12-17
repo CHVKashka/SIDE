@@ -72,3 +72,21 @@ def test_shortcuts_widget_filter_hides_rows(main_window):
     assert widget._rows["file.open_project"].isHidden()
     widget.filter_edit.setText("")
     assert not widget._rows["file.open_project"].isHidden()
+
+
+def test_reset_button_uses_plain_default_wording(main_window):
+    """Кнопка сброса горячих клавиш больше не упоминает VS Code."""
+    dialog = make_dialog(main_window)
+    assert dialog.shortcuts_widget.reset_button.text() == "Сбросить по умолчанию"
+
+
+def test_reset_label_in_both_languages():
+    import json
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parent.parent
+    ru = json.loads((root / "locales" / "ru.json").read_text(encoding="utf-8"))
+    en = json.loads((root / "locales" / "en.json").read_text(encoding="utf-8"))
+    assert ru["shortcuts.reset"] == "Сбросить по умолчанию"
+    assert en["shortcuts.reset"] == "Reset to defaults"
+    assert "VS Code" not in ru["shortcuts.reset"] and "VS Code" not in en["shortcuts.reset"]

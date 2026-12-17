@@ -1323,3 +1323,136 @@ class TestOpenInExplorerAndCopyPath:
         assert calls == []
         assert main_window.project.path is None
         assert dialog_stubs.messages
+
+
+class TestEditorTabCloseButtonClick:
+    """Клик по крестику вкладки реально закрывает файл — в том числе с
+    применённой темой: `subcontrol-position` в QSS обязан совпадать со стороной,
+    куда `FileTabs.tabInserted` переносит кнопку закрытия, иначе Qt рисует
+    крестик в одном месте, а нажатие ловит в другом."""
+
+    def _close_button(self, tabs, index=0):
+        from PyQt6.QtWidgets import QTabBar
+
+        return tabs.tabButton(index, QTabBar.ButtonPosition.RightSide)
+
+    def test_click_closes_tab_with_theme_applied(self, main_window, tmp_path):
+        from PyQt6.QtCore import Qt
+        from PyQt6.QtTest import QTest
+
+        from src.ui.theme.theme import render_qss
+        from src.ui.theme.theme_manager import load_active_theme
+
+        path = make_project_dir(tmp_path / "proj", files={"main.lua": PRINT_SCRIPT, "other.lua": "x = 1\n"})
+        assert main_window._open_project_path(path)
+        main_window._open_file("other.lua")
+        tabs = main_window.editor_dock.tabs
+        # Тема ставится на сам QTabBar: правило `QTabBar::close-button` из неё
+        # и есть та часть стиля, которая ломала попадание по крестику.
+        tabs.setStyleSheet(render_qss(load_active_theme()))
+        assert tabs.count() == 2
+
+        button = self._close_button(tabs, 1)
+        assert button is not None
+        QTest.mouseClick(button, Qt.MouseButton.LeftButton)
+
+        assert main_window._open_tabs == ["main.lua"]
+        assert tabs.count() == 1
+
+    def test_click_closes_current_tab_and_switches_to_remaining(self, main_window, tmp_path):
+        from PyQt6.QtCore import Qt
+        from PyQt6.QtTest import QTest
+
+        path = make_project_dir(tmp_path / "proj", files={"main.lua": PRINT_SCRIPT, "other.lua": "x = 1\n"})
+        assert main_window._open_project_path(path)
+        main_window._open_file("other.lua")
+        tabs = main_window.editor_dock.tabs
+
+        QTest.mouseClick(self._close_button(tabs, 0), Qt.MouseButton.LeftButton)
+
+        assert main_window._open_tabs == ["other.lua"]
+        assert main_window.current_file_name == "other.lua"
+
+    def test_theme_keeps_close_button_on_the_right(self, main_window):
+        from src.ui.theme.theme import render_qss
+        from src.ui.theme.theme_manager import load_active_theme
+
+        qss = render_qss(load_active_theme())
+        close_rule = qss[qss.index("QTabBar::close-button"):]
+        close_rule = close_rule[: close_rule.index("}")]
+        # Сторона подконтрола в QSS обязана совпадать с той, куда FileTabs
+        # переносит кнопку закрытия (RightSide), иначе клик не доходит.
+        assert "subcontrol-position: right" in close_rule
+        assert "subcontrol-position: left" not in close_rule
+
+
+class TestConsoleClearOnRestart:
+    """Настройка консоли «Очищать при перезапуске»: каждый новый запуск
+    симуляции начинается с чистой консоли, вкладки остаются."""
+
+    def test_restart_clears_console_by_default(self, main_window, tmp_path):
+        path = make_project_dir(tmp_path / "proj", files={"main.lua": PRINT_SCRIPT})
+        assert main_window._open_project_path(path)
+        main_window.run_button.setChecked(True)
+        main_window._simulation_tick()
+        assert "hello" in main_window.console_dock.tab_text("main.lua")
+
+        main_window.run_button.setChecked(False)
+        main_window.run_button.setChecked(True)
+
+        assert main_window.console_dock.tab_names() == ["Terminal", "main.lua"]
+        assert "hello" not in main_window.console_dock.tab_text("main.lua")
+        assert "Симуляция запущена" in main_window.console_dock.tab_text("Terminal")
+
+    def test_disabled_setting_keeps_console_history(self, main_window, tmp_path):
+        path = make_project_dir(tmp_path / "proj", files={"main.lua": PRINT_SCRIPT})
+        assert main_window._open_project_path(path)
+        main_window.console_dock.clear_on_restart_check.setChecked(False)
+        main_window.run_button.setChecked(True)
+        main_window._simulation_tick()
+        main_window.run_button.setChecked(False)
+
+        main_window.run_button.setChecked(True)
+
+        assert "hello" in main_window.console_dock.tab_text("main.lua")
+
+
+def long_script_over_limit() -> str:
+    """Lua-скрипт длиннее CHAR_LIMIT, который при этом корректно компилируется
+    (одна глобальная переменная вместо сотни локальных — у Lua есть свой лимит
+    на число локальных имён, и он тут ни при чём)."""
+    statements = [f"  acc = acc + {index}" for index in range(500)]
+    return "function onTick()\n  acc = 0\n" + "\n".join(statements) + "\nend\n"
+
+
+class TestCharacterLimitIsInformational:
+    """Лимит символов Stormworks — только предупреждение: код длиннее лимита
+    по-прежнему запускается (счётчик краснеет, но ничего не выключает)."""
+
+    def test_over_limit_code_still_runs(self, main_window, tmp_path):
+        from src.modules.editor_dock import CHAR_LIMIT
+
+        source = long_script_over_limit()
+        assert len(source) > CHAR_LIMIT
+        path = make_project_dir(tmp_path / "proj", files={"main.lua": source})
+        assert main_window._open_project_path(path)
+        assert len(main_window.editor_dock.editor.toPlainText()) > CHAR_LIMIT
+        assert main_window.editor_dock.char_count.property("overLimit") is True
+
+        main_window.run_button.setChecked(True)
+        main_window._simulation_tick()
+
+        assert main_window._network is not None
+        assert main_window._network.simulators["main.lua"].is_loaded is True
+        assert main_window.run_button.isChecked() is True
+        assert "Симуляция запущена" in main_window.console_dock.tab_text("Terminal")
+
+    def test_counter_returns_to_normal_after_shrinking(self, main_window, tmp_path):
+        from src.modules.editor_dock import CHAR_LIMIT
+
+        path = make_project_dir(tmp_path / "proj", files={"main.lua": long_script_over_limit()})
+        assert main_window._open_project_path(path)
+        assert main_window.editor_dock.char_count.property("overLimit") is True
+        main_window.editor_dock.editor.setPlainText("function onTick() end\n")
+        assert main_window.editor_dock.char_count.property("overLimit") is False
+        assert main_window.editor_dock.char_count.text() == f"22 / {CHAR_LIMIT}"

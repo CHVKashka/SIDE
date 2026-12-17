@@ -11,6 +11,7 @@ from PyQt6.QtGui import (
     QStandardItemModel,
     QTextCursor,
     QTextFormat,
+    QTextDocument,
 )
 from PyQt6.QtWidgets import (
     QCompleter,
@@ -51,6 +52,20 @@ CURRENT_LINE_BACKGROUND = QColor("#2A2E38")
 # Цвета подсветки найденных совпадений при поиске (как в консоли).
 SEARCH_CURRENT_BG = "#2E5395"
 SEARCH_OTHER_BG = "#3A4468"
+
+# Подсветка ВСЕХ вхождений слова под курсором/выделенного слова (как в
+# VS Code): подсвечиваются все места, где встречается тот же идентификатор —
+# так видно, где ещё используется переменная или функция, не выделяя их
+# настоящим выделением (оно в документе всегда одно).
+OCCURRENCE_BACKGROUND = QColor(87, 87, 87, 140)
+
+# Сколько вхождений максимум подсвечивать: на огромном файле слово вроде
+# `x` встречается сотни раз, и рисовать их все бессмысленно (и медленно).
+MAX_OCCURRENCE_HIGHLIGHTS = 500
+
+# Слово короче двух символов не подсвечивается: одиночные буквы встречаются
+# почти в каждой строке и подсветка превращалась бы в сплошной фон.
+MIN_OCCURRENCE_LENGTH = 2
 
 # Мультикурсор (Alt+ЛКМ) / блочное выделение (Alt+СКМ): цвет реального
 # выделения (когда у доп. курсора есть диапазон текста) и цвет-имитация
@@ -218,9 +233,14 @@ class CodeEditor(QPlainTextEdit):
         self._line_number_area = LineNumberArea(self)
         self.blockCountChanged.connect(self._update_viewport_margins)
         self.updateRequest.connect(self._update_line_number_area)
-        self.cursorPositionChanged.connect(self._highlight_current_line)
+        self.cursorPositionChanged.connect(self._on_cursor_position_changed)
+        # Подсветка вхождений слова под курсором обновляется и при простом
+        # перетаскивании выделения (курсор при этом не двигается —
+        # cursorPositionChanged не придёт).
+        self.selectionChanged.connect(self._on_cursor_position_changed)
 
         self._search_selections: list[QTextEdit.ExtraSelection] = []
+        self._occurrence_selections: list[QTextEdit.ExtraSelection] = []
         self._matches: list[tuple[int, int]] = []
         self._match_index = -1
 
@@ -238,7 +258,7 @@ class CodeEditor(QPlainTextEdit):
         self.textChanged.connect(self._on_text_changed)
 
         self._update_viewport_margins()
-        self._highlight_current_line()
+        self._on_cursor_position_changed()
 
         self._completer_model = QStandardItemModel(self)
         self._completer = QCompleter(self)
@@ -346,14 +366,89 @@ class CodeEditor(QPlainTextEdit):
             block_number += 1
 
     # ---- подсветка текущей строки ----
-    def _highlight_current_line(self) -> None:
+    def _on_cursor_position_changed(self) -> None:
+        """Курсор или выделение изменились: пересчитываем вхождения слова
+        под курсором и перерисовываем всю группу доп. подсветок (текущая
+        строка, поиск, мультикурсор, вхождения)."""
+        self._update_occurrence_highlights()
         self._apply_extra_selections()
+
+    def _occurrence_needle(self) -> str:
+        """Текст, вхождения которого подсвечивать: выделенный фрагмент, если
+        он выделен, иначе слово под курсором. Пустая строка — подсвечивать
+        нечего."""
+        cursor = self.textCursor()
+        if cursor.hasSelection():
+            text = cursor.selectedText()
+        else:
+            word = QTextCursor(cursor)
+            word.movePosition(QTextCursor.MoveOperation.StartOfWord)
+            word.movePosition(QTextCursor.MoveOperation.EndOfWord, QTextCursor.MoveMode.KeepAnchor)
+            text = word.selectedText()
+        if len(text) < MIN_OCCURRENCE_LENGTH or len(text) > 100:
+            return ""
+        # Внутри выделения перевод строки приходит как U+2029 — по такому
+        # фрагменту искать бессмысленно (и он не бывает «именем»).
+        if "\n" in text or "\r" in text or "\u2029" in text:
+            return ""
+        if not text.strip():
+            return ""
+        return text
+
+    def _update_occurrence_highlights(self) -> None:
+        """Подсвечивает все вхождения слова под курсором (или выделенного
+        слова) — как в VS Code. Настоящее выделение пропускается: его рисует
+        сам Qt цветом выделения, поверх него серая плашка только мешала бы.
+        Для имён проверяются границы слова, чтобы `cid` не подсвечивался
+        внутри `selectedTargetID`."""
+        needle = self._occurrence_needle()
+        if not needle:
+            self._occurrence_selections = []
+            return
+        document = self.document()
+        whole_word = IDENTIFIER_PATTERN.fullmatch(needle) is not None
+        current = self.textCursor()
+        current_start, current_end = current.selectionStart(), current.selectionEnd()
+        selections: list[QTextEdit.ExtraSelection] = []
+        position = 0
+        while len(selections) < MAX_OCCURRENCE_HIGHLIGHTS:
+            # FindCaseSensitively — иначе `cid` подсвечивался бы и в `CID`.
+            found = document.find(needle, position, QTextDocument.FindFlag.FindCaseSensitively)
+            if found.isNull():
+                break
+            start, end = found.selectionStart(), found.selectionEnd()
+            position = start + 1
+            if start == current_start and end == current_end:
+                continue
+            if whole_word and not (
+                self._is_identifier_boundary(start - 1) and self._is_identifier_boundary(end)
+            ):
+                continue
+            extra = QTextEdit.ExtraSelection()
+            occurrence = QTextCursor(document)
+            occurrence.setPosition(start)
+            occurrence.setPosition(end, QTextCursor.MoveMode.KeepAnchor)
+            extra.cursor = occurrence
+            extra.format.setBackground(OCCURRENCE_BACKGROUND)
+            selections.append(extra)
+        self._occurrence_selections = selections
+
+    @staticmethod
+    def _is_identifier_char(char: str) -> bool:
+        return bool(char) and (char.isalnum() or char == "_")
+
+    def _is_identifier_boundary(self, position: int) -> bool:
+        """True, если в позиции `position` НЕ продолжается идентификатор
+        (в том числе когда позиция за пределами документа)."""
+        return not self._is_identifier_char(self.document().characterAt(position))
 
     def _apply_extra_selections(self) -> None:
         """Выставляет подсветку текущей строки вместе с подсветкой совпадений
-        поиска и мультикурсора/блочного выделения — они не должны затирать
-        друг друга (все идут в один список `setExtraSelections`)."""
+        поиска, вхождений слова под курсором и мультикурсора/блочного
+        выделения — они не должны затирать друг друга (все идут в один список
+        `setExtraSelections`)."""
         selections = [self._current_line_selection()] + self._search_selections
+        selections += self._occurrence_selections
         selections += self._cursor_list_to_selections(self._extra_cursors)
         if self._box_select_preview:
             selections += self._cursor_list_to_selections(self._box_select_preview)
