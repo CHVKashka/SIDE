@@ -94,6 +94,15 @@ class TestInputOutputAPI:
         assert InputAPI(bank).getNumber(1) == 42
         assert outputs._bank is bank
 
+    def test_set_number_treats_lua_nil_as_zero(self):
+        # Lua-глобал `nil` приходит в Python как None; Stormworks записывает 0.
+        bank = ChannelBank()
+        outputs, inputs = OutputAPI(bank), InputAPI(bank)
+        bank.set_number(1, 7)
+        outputs.setNumber(1, None)
+        assert inputs.getNumber(1) == 0.0
+        assert 0 in bank.written_numbers
+
 
 class TestPropertyAPI:
     def test_missing_properties_are_defaults(self):

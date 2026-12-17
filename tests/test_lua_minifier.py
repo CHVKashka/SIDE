@@ -103,6 +103,13 @@ class TestLiteKeepsEveryToken:
         assert len(minify_lua(source, hard=hard, line_breakers=line_breakers)) <= len(source), name
 
 
+    @pytest.mark.parametrize("mode, line_breakers", [("conservation", True), ("conservation", False)])
+    @pytest.mark.parametrize("name", sorted(CORPUS))
+    def test_conservation_never_grows_the_text(self, name, mode, line_breakers):
+        source = CORPUS[name]
+        assert len(minify_lua(source, mode=mode, line_breakers=line_breakers)) <= len(source), name
+
+
 class TestWhitespaceAndComments:
     @pytest.mark.parametrize("line_breakers", [True, False])
     def test_empty_and_comments_only(self, line_breakers):
@@ -214,6 +221,13 @@ HARD_PROGRAMS = {
 }
 
 
+@pytest.mark.parametrize("mode, line_breakers", [("conservation", True), ("conservation", False)])
+@pytest.mark.parametrize("name", sorted(HARD_PROGRAMS))
+def test_conservation_same_output_as_original(name, mode, line_breakers):
+    source = HARD_PROGRAMS[name]
+    assert run(minify_lua(source, mode=mode, line_breakers=line_breakers)) == run(source), name
+
+
 class TestHardKeepsBehaviour:
     @pytest.mark.parametrize("hard, line_breakers", HARD_MODES, ids=MODE_IDS[2:])
     @pytest.mark.parametrize("name", sorted(HARD_PROGRAMS))
@@ -254,14 +268,10 @@ class TestHardKeepsBehaviour:
             runtime.execute(minify_lua(source, hard=hard, line_breakers=line_breakers))  # не LuaError
 
 
-@pytest.mark.xfail(strict=True, reason=(
-    "hard-режим переименовывает поля/методы переименованных глобальных таблиц. Это ломает код, "
-    "как только доступ к полю идёт не напрямую по имени таблицы: через псевдоним, параметр "
-    "функции, строковый ключ — или когда сама таблица создана литералом `{f = ...}`, ключи "
-    "литерала при этом не переименовываются. Тест зафиксирован как известное ограничение: "
-    "при починке снять xfail."
-))
 class TestHardRenamingOfGlobalTableFields:
+    """Поля таблиц не переименовываются (как в Pony IDE): это ломало доступ
+    через псевдоним/параметр/строковый ключ и литералы таблиц."""
+
     PROGRAMS = {
         "alias": "T = {}\nT.f = function() return 1 end\nlocal u = T\nfunction onTick() print(u.f()) end",
         "passed-to-function": "T = {}\nT.f = function() return 1 end\nlocal function call(obj) return obj.f() end\nfunction onTick() print(call(T)) end",
@@ -271,8 +281,107 @@ class TestHardRenamingOfGlobalTableFields:
 
     @pytest.mark.parametrize("name", sorted(PROGRAMS))
     def test_same_output_as_original(self, name):
-        source = PROGRAMS[name]
+        source = self.PROGRAMS[name]
         assert run(minify_lua(source, hard=True, line_breakers=False)) == run(source), name
+
+
+class TestConservationAndSmartOptimizations:
+    """Механизмы из Pony IDE: бережный режим, частые короткие имена,
+    удаление лишних скобок по приоритетам, `.4` вместо `0.4`, алиасы
+    обращений к членам API и мультиприсваивания глобалов."""
+
+    def test_conservation_keeps_globals_and_strips_locals(self):
+        source = (
+            "counter = 0\n"
+            "function bump(amount) counter = counter + amount return counter end\n"
+            "function onTick() print(bump(2)) end\n"
+        )
+        minified = minify_lua(source, mode="conservation", line_breakers=False)
+        assert "counter" in minified and "bump" in minified and "onTick" in minified
+        assert not minified.startswith("local ")
+        assert run(minified) == run(source)
+
+    def test_global_multi_assignment_is_renamed_in_hard_mode(self):
+        source = "first, second = 1, 2\nfunction onTick() print(first, second) end\n"
+        minified = minify_lua(source, mode="hard", line_breakers=False)
+        assert "first" not in minified and "second" not in minified
+        assert run(minified) == run(source) == ["1 2"]
+
+    def test_conservation_does_not_rename_global_multi_assignment(self):
+        source = "first, second = 1, 2\nfunction onTick() print(first, second) end\n"
+        minified = minify_lua(source, mode="conservation", line_breakers=False)
+        assert "first" in minified and "second" in minified
+        assert run(minified) == run(source) == ["1 2"]
+
+    def test_leading_zero_fraction_is_shortened(self):
+        source = "X = 0.5 + 0.25\nfunction onTick() print(X) end\n"
+        minified = minify_lua(source, mode="conservation", line_breakers=False)
+        assert "0.5" not in minified and "0.25" not in minified
+        assert run(minified) == run(source) == ["0.75"]
+
+    def test_redundant_parens_removed_but_required_kept(self):
+        source = (
+            "X, Y = 2, 3\n"
+            "function onTick()\n"
+            "  local ok = (X * Y) ~= 0\n"
+            "  local ratio = 1 + (X / Y)\n"
+            "  local triple = (X + Y) * 3\n"
+            "  if (X < Y) then print(ok, ratio, triple) end\n"
+            "end\n"
+        )
+        minified = minify_lua(source, mode="conservation", line_breakers=False)
+        assert "(X*Y)" not in minified
+        assert "1+X/Y" in minified
+        assert "(X+Y)*3" in minified
+        assert "(X<Y)" not in minified
+        assert run(minified) == run(source)
+
+    @pytest.mark.parametrize("expression", [
+        "a - (b - c)",      # левоассоциативное вычитание — скобки нужны
+        "a * (b % c)",      # % не коммутирует с * — нужны
+        "(a ^ b) ^ c",      # ^ правоассоциативен — нужны
+        "not (a == b)",     # not связывает сильнее сравнения
+        "-(a * b)",         # унарный минус сильнее *
+        "(a .. b):len()",   # бинарное выражение как база метода
+        '("x"):rep(2)',     # строковый литерал как база метода
+    ])
+    def test_required_parens_stay_and_behaviour_matches(self, expression):
+        source = f"function onTick() local a, b, c = 2, 3, 4 print({expression}) end"
+        minified = minify_lua(source, mode="hard", line_breakers=False)
+        assert run(minified) == run(source)
+
+    def test_multi_return_call_parens_are_kept(self):
+        source = (
+            "local function two() return 1, 2 end\n"
+            "local function count(...) return select('#', ...) end\n"
+            "function onTick() print(count((two()))) end\n"
+        )
+        minified = minify_lua(source, mode="hard", line_breakers=False)
+        assert run(minified) == run(source) == ["1"]
+
+    def test_member_references_are_aliased_when_they_pay_off(self):
+        source = (
+            "local a = math.max\n"
+            "local b = math.max\n"
+            "local c = math.max\n"
+            "function onTick() print(a(1, 2), b(3, 4), c(5, 6)) end\n"
+        )
+        minified = minify_lua(source, mode="hard", line_breakers=False)
+        assert minified.count("math.max") == 1
+        assert run(minified) == run(source) == ["2 4 6"]
+
+    def test_unknown_mode_is_rejected(self):
+        with pytest.raises(ValueError):
+            minify_lua("x = 1", mode="nope")
+
+    @pytest.mark.parametrize("mode", ["lite", "conservation", "hard"])
+    def test_bundled_libraries_still_load_in_all_modes(self, mode):
+        if not bundled_library_sources():
+            pytest.skip("в этом чекауте нет папки libraries/")
+        for source in bundled_library_sources().values():
+            runtime = LuaRuntime()
+            runtime.execute(source)
+            runtime.execute(minify_lua(source, mode=mode, line_breakers=False))
 
 
 # Программа, где библиотечные вызовы встречаются достаточно часто, чтобы

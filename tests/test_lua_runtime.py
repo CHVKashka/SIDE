@@ -95,7 +95,7 @@ class TestExecute:
         runtime = LuaRuntime()
         runtime.globals()["output"] = OutputAPI(ChannelBank())
         with pytest.raises(LuaError, match="float"):
-            runtime.execute("output.setNumber(1, nil)")
+            runtime.execute("output.setNumber(1, 'x')")
 
     def test_globals_persist_between_execute_calls(self):
         runtime = LuaRuntime()

@@ -222,6 +222,8 @@
   "editor.empty_subtitle": "Откройте существующий файл или создайте новый",
   "editor.empty_title": "Здесь ничего нет",
   "editor.minify": "Сжать",
+  "editor.minify.conservation_keep_breaks": "Бережное, с переносами",
+  "editor.minify.conservation_single_line": "Бережное, в одну строку",
   "editor.minify.hard_keep_breaks": "Сильное, с переносами",
   "editor.minify.hard_single_line": "Сильное, в одну строку",
   "editor.minify.lite_keep_breaks": "Лёгкое, с переносами",

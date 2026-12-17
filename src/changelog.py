@@ -11,6 +11,24 @@
 from __future__ import annotations
 
 CHANGELOG: dict[str, dict[str, list[str]]] = {
+    "1.4.0": {
+        "ru": [
+            "Минификатор Lua: новый «бережный» режим — переименовывает только локальные имена и параметры, не затрагивая глобалы и поля таблиц.",
+            "Минификатор Lua: короткие имена распределяются по частоте использования, удаляются лишние скобки по приоритетам Lua, `0.4` сокращается до `.4`, добавлены алиасы библиотек и их членов; поля таблиц больше не переименовываются.",
+            "В списке режимов сжатия теперь шесть вариантов: лёгкий, бережный и сильный — каждый с переносами строк или в одну строку.",
+            "Симулятор: `output.setNumber(..., nil)` записывает 0, как в Stormworks, и больше не роняет скрипт.",
+            "Редактор: исправлено закрытие вкладок крестиком и добавлена подсветка всех вхождений слова под курсором.",
+            "Консоль: настройка «Очищать при перезапуске» очищает все вкладки при старте симуляции; поле лимита строк перенесено правее неё.",
+        ],
+        "en": [
+            "Lua minifier: new \"conservative\" mode renames only local names and parameters, leaving globals and table fields untouched.",
+            "Lua minifier: short names are assigned by usage frequency, redundant parentheses are removed by Lua precedence, `0.4` is shortened to `.4`, and library/member aliases were added; table fields are no longer renamed.",
+            "The minify mode list now has six options: light, conservative and hard — each with line breaks or single line.",
+            "Simulator: `output.setNumber(..., nil)` writes 0 like Stormworks does and no longer crashes the script.",
+            "Editor: fixed closing tabs with the close button and added highlighting of all occurrences of the word under the cursor.",
+            "Console: the \"Clear on restart\" setting clears all tabs when the simulation starts; the line limit spin box was moved to its right.",
+        ],
+    },
     "1.3.0": {
         "ru": [
             "Настройки перенесены во вкладку «Файл» и теперь открываются в отдельном окне.",

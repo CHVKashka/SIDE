@@ -8,7 +8,7 @@ from src import changelog
 from src.i18n import t
 from src.ui.dialogs.changelog_dialog import ChangelogDialog
 
-EXPECTED_VERSIONS = ["1.3.0", "1.2.0", "1.1.1", "1.1.0", "1.0.0"]
+EXPECTED_VERSIONS = ["1.4.0", "1.3.0", "1.2.0", "1.1.1", "1.1.0", "1.0.0"]
 
 
 def test_versions_newest_first():

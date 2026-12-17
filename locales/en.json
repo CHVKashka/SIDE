@@ -222,6 +222,8 @@
   "editor.empty_subtitle": "Open an existing file or create a new one",
   "editor.empty_title": "Nothing here yet",
   "editor.minify": "Minify",
+  "editor.minify.conservation_keep_breaks": "Conservative, keep breaks",
+  "editor.minify.conservation_single_line": "Conservative, single line",
   "editor.minify.hard_keep_breaks": "Hard, keep breaks",
   "editor.minify.hard_single_line": "Hard, single line",
   "editor.minify.lite_keep_breaks": "Light, keep breaks",

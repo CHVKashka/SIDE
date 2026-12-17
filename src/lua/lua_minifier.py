@@ -3,36 +3,35 @@
 Чистый Python без Qt — логику можно тестировать отдельно (в том числе прогоном
 полученного кода через lupa, которым пользуется симулятор).
 
-Режимы сжатия (комбинация двух флагов):
+Режимы сжатия:
 
-* `line_breakers=True`  — сохранить переносы строк (сжимается только лишнее
-  внутри строк: комментарии, отступы, лишние пробелы).
-* `line_breakers=False` — "в одну строку": переносы строк убираются. На месте
-  границ операторов, где стык двух токенов мог бы изменить смысл (номер
-  литерал за которым начинается `(` или строка), перенос сохраняется — это
-  единственный способ не сломать код вроде `f\n(1)` (это вызов `f(1)`) и
-  `x=1\n(y)()`.
-* `hard=True`  — дополнительно переименовывает идентификаторы для максимального
-  сжатия: локальные переменные/параметры/счётчики циклов, объявленные в файле
-  глобальные функции и глобальные переменные (`function name(...)`,
-  `name = ...`), а также поля/методы переименованных глобалей (`name.field`,
-  `name:field`). Имена Stormworks-колбэков, stdlib и поля чужих/локальных
-  таблиц не трогаются.
-* `hard=False` — только сжатие пробелов/комментариев.
-* `hard=True` дополнительно выносит в короткие локальные алиасы библиотечные
-  глобали и их часто вызываемые члены: `local a,b,c=input,output,output.setNumber`
-  в начале чанка — так `output.setNumber(1, x)` превращается в `c(1,x)`.
-  Само имя `output.setNumber` при этом не переименовывается (API Stormworks
-  остаётся рабочим), а алиасы добавляются, только если реально экономят байты.
+* `lite` — только пробелы и комментарии; поток токенов сохраняется точно.
+  С переносами (`line_breakers=True`) или в одну строку (`False`).
+* `conservation` (бережный) — дополнительно переименовывает только локальные
+  переменные, параметры, счётчики циклов и подписи; убирает лишние скобки по
+  приоритетам Lua и ведущий ноль у дробей (`0.4` -> `.4`). Глобалы, поля
+  таблиц и API остаются как есть — безопасно для композитных сетей и
+  нескольких файлов.
+* `hard` (сильный/агрессивный) — переименовывает и объявленные в файле
+  глобальные функции/переменные (включая мультиприсваивания), а также
+  выносит библиотечные глобали и их часто используемые члены
+  (`math`, `output.setNumber`, `math.max`...) в короткие алиасы в начале
+  чанка. Имена Stormworks-колбэков, stdlib, внешних глобалов и поля таблиц
+  не переименовываются.
+* Короткие имена выдаются по частоте использования (самые частые — первыми,
+  `a..z`, `A..Z`, `_`, `a0..`), как в Pony IDE/luamin.
+* `line_breakers=False` склеивает всё в одну строку, сохраняя перенос только
+  там, где стык токенов изменил бы смысл (`f\n(1)`, строки).
 
-Осторожность: переименование глобалей рассчитано на итоговый самодостаточный
-файл. Если тот же глобальный идентификатор используется в другом файле
-композитной сети, переименование его разорвёт — поэтому reserved-список
-защищает колбэки Stormworks (`onTick`, `onDraw`, `httpReply`, ...) и stdlib.
+Осторожность: переименование глобалей в `hard` рассчитано на итоговый
+самодостаточный файл. Если тот же глобальный идентификатор используется в
+другом файле композитной сети, переименование его разорвёт — для таких
+случаев есть `conservation`, где глобалы не трогаются.
 """
 
 import itertools
 import re
+from dataclasses import dataclass
 
 KEYWORDS = frozenset(
     {
@@ -54,10 +53,10 @@ RESERVED = KEYWORDS | frozenset(
         # библиотеки LuaJIT (Stormworks использует LuaJIT)
         "bit", "bit32", "ffi", "rawstring",
         # API Stormworks и колбэки микроконтроллера
-        "input", "output", "property", "screen",
+        "input", "output", "property", "screen", "map", "async",
         "onTick", "onDraw", "onGraph", "onSpawn", "onRemove", "onDamage", "onFire",
         "onDash", "onOpened", "onClosed", "onSwitchedOn", "onSwitchedOff",
-        "onColorIndexChanged", "onKeyboardInput", "httpReply",
+        "onColorIndexChanged", "onKeyboardInput", "httpReply", "g_savedata",
     }
 )
 
@@ -101,11 +100,20 @@ _WORDLIKE = frozenset({"name", "number", "string"})
 _MERGING_STARTS = frozenset({"--", "//", "~=", "..", "<<", "<=", ">>", ">=", "==", "[[", "::"})
 
 
+# Допустимые символы коротких имён. Как в Pony IDE (и luamin): сначала все
+# однобуквенные a..z, A..Z, _, потом двухбуквенные a0..a_, b0.. и т.д.
+_IDENTIFIER_FIRST = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ_"
+_IDENTIFIER_REST = "0123456789" + _IDENTIFIER_FIRST
+
+
 def _iter_short_names():
-    alphabet = "abcdefghijklmnopqrstuvwxyz"
-    for length in itertools.count(1):
-        for combo in itertools.product(alphabet, repeat=length):
-            yield "".join(combo)
+    yield from _IDENTIFIER_FIRST
+    length = 2
+    while True:
+        for first in _IDENTIFIER_FIRST:
+            for tail in itertools.product(_IDENTIFIER_REST, repeat=length - 1):
+                yield first + "".join(tail)
+        length += 1
 
 
 class _ShortNames:
@@ -297,6 +305,372 @@ def _emit_tokens(tokens, line_breakers, transform) -> str:
     return "".join(out)
 
 
+# Приоритеты операторов Lua 5.3 (как в luamin/luaparse): от низкого к высокому.
+_PRECEDENCE = {
+    "or": 1,
+    "and": 2,
+    "<": 3, ">": 3, "<=": 3, ">=": 3, "~=": 3, "==": 3,
+    "|": 4,
+    "~": 5,
+    "&": 6,
+    "<<": 7, ">>": 7,
+    "..": 8,
+    "+": 9, "-": 9,
+    "*": 10, "/": 10, "//": 10, "%": 10,
+    "^": 12,
+}
+_RIGHT_ASSOC = frozenset({"^", ".."})
+_UNARY_PRECEDENCE = 11
+_PRIMARY_PRECEDENCE = 13
+_UNARY_SYMBOLS = frozenset({"-", "#", "~"})
+_GROUPING_PREV_KEYWORDS = frozenset(
+    {"if", "elseif", "while", "until", "return", "and", "or", "not", "then", "do", "else", "repeat", "in"}
+)
+
+
+def _shorten_numbers(tokens):
+    """`0.4` -> `.4`: ведущий ноль перед точкой в дробной записи не нужен."""
+    result = []
+    for kind, value, line in tokens:
+        if kind == "number" and value.startswith("0.") and len(value) > 2 and value[2].isdigit():
+            value = value[1:]
+        result.append((kind, value, line))
+    return result
+
+
+def _match_pairs(tokens):
+    """Пары индексов для `()`, `[]`, `{}` (index -> index парной скобки)."""
+    pairs = {}
+    stack = []
+    matching = {")": "(", "]": "[", "}": "{"}
+    for index, (kind, value, _line) in enumerate(tokens):
+        if kind != "symbol":
+            continue
+        if value in ("(", "[", "{"):
+            stack.append((value, index))
+        elif value in matching:
+            if stack and stack[-1][0] == matching[value]:
+                _open, open_index = stack.pop()
+                pairs[open_index] = index
+                pairs[index] = open_index
+    return pairs
+
+
+@dataclass
+class _ExprInfo:
+    prec: int
+    kind: str
+    op: str | None
+    assoc: str
+    base_kind: str | None
+
+
+def _ends_expression(token) -> bool:
+    if token is None:
+        return False
+    kind, value, _line = token
+    if kind in ("number", "string"):
+        return True
+    if kind == "name":
+        if value in KEYWORDS:
+            return value in ("true", "false", "nil", "end")
+        return True
+    if kind == "symbol":
+        return value in (")", "]", "}", "...")
+    return False
+
+
+def _is_unary_symbol(tokens, index: int) -> bool:
+    if index <= 0:
+        return True
+    return not _ends_expression(tokens[index - 1])
+
+
+def _analyze_expression(tokens, start: int, end: int, pairs):
+    """Проверяет, что `tokens[start:end]` — одно Lua-выражение, и возвращает
+    сведения о его корневом операторе/приоритете. None — если выражение не
+    распозналось (такие скобки не трогаем)."""
+    i = start
+    expect_operand = True
+    operand_seen = False
+    root_op = None
+    root_prec = 0
+    root_assoc = "left"
+    starts_unary = False
+    unary_op = None
+    base_kind = None
+    postfix = False
+    multi_value = False
+
+    def record_binary(op):
+        nonlocal root_op, root_prec, root_assoc
+        prec = _PRECEDENCE[op]
+        assoc = "right" if op in _RIGHT_ASSOC else "left"
+        if root_op is None or prec < root_prec:
+            root_op, root_prec, root_assoc = op, prec, assoc
+        elif prec == root_prec and root_assoc == "left":
+            # В левоассоциативной цепочке корнем AST становится последний оператор.
+            root_op, root_assoc = op, assoc
+
+    while i < end:
+        kind, value, _line = tokens[i]
+        if kind == "name":
+            if value in ("true", "false", "nil"):
+                if not expect_operand:
+                    return None
+                if base_kind is None:
+                    base_kind = "literal"
+                operand_seen = True
+                expect_operand = False
+                postfix = False
+                multi_value = False
+            elif value == "not":
+                if not expect_operand:
+                    return None
+                if not operand_seen and root_op is None and base_kind is None:
+                    starts_unary = True
+                    unary_op = value
+                expect_operand = True
+            elif value in ("and", "or"):
+                if expect_operand:
+                    return None
+                record_binary(value)
+                expect_operand = True
+            elif value in KEYWORDS:
+                return None
+            else:
+                if not expect_operand:
+                    return None
+                if base_kind is None:
+                    base_kind = "name"
+                operand_seen = True
+                expect_operand = False
+                postfix = False
+                multi_value = False
+            i += 1
+            continue
+        if kind in ("number", "string"):
+            if not expect_operand:
+                if kind == "string":
+                    # f"строка" — вызов функции строковым литералом.
+                    postfix = True
+                    multi_value = True
+                    i += 1
+                    continue
+                return None
+            if base_kind is None:
+                base_kind = "number" if kind == "number" else "string"
+            operand_seen = True
+            expect_operand = False
+            postfix = False
+            multi_value = False
+            i += 1
+            continue
+        if kind != "symbol":
+            return None
+        if value == "...":
+            if not expect_operand:
+                return None
+            if base_kind is None:
+                base_kind = "vararg"
+            operand_seen = True
+            expect_operand = False
+            postfix = True
+            multi_value = True
+            i += 1
+            continue
+        if value == "(":
+            close = pairs.get(i)
+            if close is None or close >= end:
+                return None
+            if expect_operand:
+                if base_kind is None:
+                    base_kind = "paren"
+                operand_seen = True
+                expect_operand = False
+                postfix = False
+                multi_value = False
+            else:
+                postfix = True
+                multi_value = True
+            i = close + 1
+            continue
+        if value == "[":
+            if expect_operand:
+                return None
+            close = pairs.get(i)
+            if close is None or close >= end:
+                return None
+            postfix = True
+            multi_value = False
+            i = close + 1
+            continue
+        if value == "{":
+            close = pairs.get(i)
+            if close is None or close >= end:
+                return None
+            if expect_operand:
+                if base_kind is None:
+                    base_kind = "table"
+                operand_seen = True
+                expect_operand = False
+                postfix = False
+                multi_value = False
+            else:
+                postfix = True
+                multi_value = True
+            i = close + 1
+            continue
+        if value in (")", "]", "}", ",", ";"):
+            return None
+        if value in (".", ":"):
+            if expect_operand or i + 1 >= end or tokens[i + 1][0] != "name":
+                return None
+            postfix = True
+            multi_value = False
+            expect_operand = False
+            i += 2
+            continue
+        if value in _UNARY_SYMBOLS and expect_operand:
+            if not operand_seen and root_op is None and base_kind is None:
+                starts_unary = True
+                unary_op = value
+            expect_operand = True
+            i += 1
+            continue
+        if value in _PRECEDENCE:
+            if expect_operand:
+                return None
+            record_binary(value)
+            expect_operand = True
+            i += 1
+            continue
+        return None
+
+    if expect_operand or not operand_seen:
+        return None
+
+    if root_op is not None and starts_unary and _UNARY_PRECEDENCE < root_prec:
+        # `-a^b` — корень унарный минус, хотя ^ приоритетнее.
+        return _ExprInfo(_UNARY_PRECEDENCE, "unary", unary_op, "right", base_kind)
+    if root_op is not None:
+        kind = "logical" if root_op in ("and", "or") else "binary"
+        return _ExprInfo(root_prec, kind, root_op, root_assoc, base_kind)
+    if starts_unary:
+        return _ExprInfo(_UNARY_PRECEDENCE, "unary", unary_op, "right", base_kind)
+    if multi_value:
+        kind = "vararg" if base_kind == "vararg" else "call"
+        return _ExprInfo(_PRIMARY_PRECEDENCE, kind, None, "left", base_kind)
+    if postfix:
+        return _ExprInfo(_PRIMARY_PRECEDENCE, base_kind or "primary", None, "left", base_kind)
+    return _ExprInfo(_PRIMARY_PRECEDENCE, base_kind or "primary", None, "left", base_kind)
+
+
+def _is_grouping_paren(tokens, index: int) -> bool:
+    if index == 0:
+        return True
+    kind, value, _line = tokens[index - 1]
+    if kind == "symbol":
+        if value in (")", "]", "}", ".", ":", "..."):
+            return False
+        return value in (
+            "(", "[", "{", ";", ",", "=", "+", "-", "*", "/", "//", "%", "^",
+            "#", "~", "&", "|", "<<", ">>", "..", "==", "~=", "<", ">", "<=", ">=",
+        )
+    if kind == "name":
+        if value == "function":
+            return False
+        if value in KEYWORDS:
+            return value in _GROUPING_PREV_KEYWORDS
+        return False
+    return False
+
+
+def _postfix_starts_expression_base(token) -> bool:
+    if token is None:
+        return False
+    kind, value, _line = token
+    if kind == "string":
+        return True
+    return kind == "symbol" and value in (".", ":", "[", "(", "{")
+
+
+def _parens_needed_for_operator(inner: _ExprInfo, parent_op: str, direction: str) -> bool:
+    parent_prec = _PRECEDENCE[parent_op]
+    if inner.prec < parent_prec:
+        return True
+    if inner.prec > parent_prec:
+        return False
+    # Равный приоритет: правило luamin (с учётом коммутативных `+` и `*`).
+    if (
+        inner.assoc != direction
+        and parent_op != "+"
+        and not (parent_op == "*" and inner.op in ("/", "*"))
+    ):
+        return True
+    return False
+
+
+def _parens_required(tokens, open_index: int, close_index: int, inner: _ExprInfo) -> bool:
+    prev = tokens[open_index - 1] if open_index > 0 else None
+    nxt = tokens[close_index + 1] if close_index + 1 < len(tokens) else None
+    if prev is not None:
+        pk, pv, _line = prev
+        if pk == "name":
+            if pv == "not":
+                if inner.prec < _UNARY_PRECEDENCE:
+                    return True
+            elif pv in ("and", "or"):
+                if _parens_needed_for_operator(inner, pv, "right"):
+                    return True
+        elif pk == "symbol" and pv in _PRECEDENCE:
+            if pv in _UNARY_SYMBOLS and _is_unary_symbol(tokens, open_index - 1):
+                if inner.prec < _UNARY_PRECEDENCE:
+                    return True
+            elif _parens_needed_for_operator(inner, pv, "right"):
+                return True
+    if nxt is not None:
+        nk, nv, _line = nxt
+        if nk == "name" and nv in ("and", "or"):
+            if _parens_needed_for_operator(inner, nv, "left"):
+                return True
+        elif nk == "symbol" and nv in _PRECEDENCE:
+            if _parens_needed_for_operator(inner, nv, "left"):
+                return True
+        elif _postfix_starts_expression_base(nxt):
+            if inner.kind not in ("name", "paren", "primary") or inner.base_kind not in ("name", "paren"):
+                return True
+    return False
+
+
+def _strip_redundant_parens(tokens):
+    """Убирает скобки, которые не нужны по приоритетам Lua (как luamin):
+    `(a*b)~=0` -> `a*b~=0`, `1+(a/b)` -> `1+a/b`, `if (x) then` -> `if x then`.
+    Скобки вокруг вызова/`...` не трогаются: они обрезают несколько
+    возвращаемых значений в Lua."""
+    tokens = list(tokens)
+    changed = True
+    while changed:
+        changed = False
+        pairs = _match_pairs(tokens)
+        for index, (kind, value, _line) in enumerate(tokens):
+            if kind != "symbol" or value != "(" or not _is_grouping_paren(tokens, index):
+                continue
+            close = pairs.get(index)
+            if close is None or close <= index + 1:
+                continue
+            inner = _analyze_expression(tokens, index + 1, close, pairs)
+            if inner is None or inner.kind in ("call", "vararg"):
+                continue
+            if _parens_required(tokens, index, close, inner):
+                continue
+            del tokens[close]
+            del tokens[index]
+            changed = True
+            break
+    return tokens
+
+
 def _shorthand_keys(tokens) -> set[str]:
     """Имена-шорткаты в таблицах `{foo}` (Lua 5.3+): `{foo}` — это и ключ
     "foo", и значение переменной foo, поэтому переименовывать такие имена
@@ -322,58 +696,6 @@ def _shorthand_keys(tokens) -> set[str]:
             if nxt in (",", ";", "}"):
                 keys.add(value)
     return keys
-
-
-def _collect_global_decls(tokens) -> set[str]:
-    """Имена, которые файл объявляет глобально: `function name(...)` и
-    `name = ...` (без `local`, и не поле вида `t.name = ...`). Защищённые
-    (reserved) имена не включаются.
-
-    Обходит токены напрямую, а не регулярками по "склеенному" тексту:
-    между соседними токенами (например `function` и именем сразу после
-    него) исходные пробелы никуда не сохраняются — `_emit_tokens` сам
-    решает, где нужен пробел, а не хранит его во входных токенах. Строка,
-    склеенная из одних только `value` токенов подряд, поэтому превращает
-    `function foo(` в `functionfoo(` без единого пробельного символа —
-    регулярка с `\\s+` между `function` и именем никогда не совпадала, и
-    объявленные через `function name(...)` глобальные функции ни разу не
-    попадали в `decls` (сжимались только их локальные параметры/переменные
-    внутри, а не само имя функции — из-за этого `hard=True` почти не сжимал
-    функции с обычным стилем объявления)."""
-    decls = set()
-    n = len(tokens)
-    for index, (kind, value, _line) in enumerate(tokens):
-        if kind != "name":
-            continue
-        if value in KEYWORDS and value != "function":
-            continue
-        prev_token = tokens[index - 1] if index > 0 else None
-        # `t.name = ...` / `function t.name(...)` — это поле таблицы `t`,
-        # а не объявление новой глобальной "name".
-        is_field = prev_token is not None and prev_token[0] == "symbol" and prev_token[1] in (".", ":")
-        if value == "function":
-            is_local = prev_token is not None and prev_token[0] == "name" and prev_token[1] == "local"
-            name_token = tokens[index + 1] if index + 1 < n else None
-            paren_token = tokens[index + 2] if index + 2 < n else None
-            if (
-                not is_local
-                and name_token is not None
-                and name_token[0] == "name"
-                and paren_token is not None
-                and paren_token[0] == "symbol"
-                and paren_token[1] == "("
-            ):
-                name = name_token[1]
-                if name not in RESERVED:
-                    decls.add(name)
-            continue
-        if is_field:
-            continue
-        next_token = tokens[index + 1] if index + 1 < n else None
-        if next_token is not None and next_token[0] == "symbol" and next_token[1] == "=":
-            if value not in RESERVED:
-                decls.add(value)
-    return decls
 
 
 def _reference_counts(tokens) -> dict[str, int]:
@@ -411,14 +733,14 @@ def _assigned_names(tokens) -> set[str]:
     return assigned
 
 
-def _member_call_counts(tokens) -> dict[tuple[str, str], int]:
-    """Сколько раз встречается вызов вида `receiver.field(...)` для
-    библиотечных глобалей: ключ — (объект, поле), значение — количество.
-    Считаются только СРАЗУ вызываемые поля: `local f = math.floor` — это
-    ссылка на функцию, а не вызов, и такие места алиас не трогает."""
+def _member_ref_counts(tokens) -> dict[tuple[str, str], int]:
+    """Сколько раз встречается обращение `receiver.field` к библиотечной
+    глобали (не обязательно вызов): `output.setNumber(1, x)` и
+    `local f = math.floor` алиасятся одинаково — выражение `receiver.field`
+    заменяется коротким именем."""
     counts: dict[tuple[str, str], int] = {}
     total = len(tokens)
-    for index in range(total - 3):
+    for index in range(total - 2):
         kind, value, _line = tokens[index]
         if kind != "name" or value not in ALIASABLE_GLOBALS:
             continue
@@ -427,58 +749,97 @@ def _member_call_counts(tokens) -> dict[tuple[str, str], int]:
             continue
         dot = tokens[index + 1]
         field = tokens[index + 2]
-        call = tokens[index + 3]
         if dot[0] != "symbol" or dot[1] != "." or field[0] != "name":
-            continue
-        if call[0] != "symbol" or call[1] != "(":
             continue
         key = (value, field[1])
         counts[key] = counts.get(key, 0) + 1
     return counts
 
 
-def _plan_aliases(tokens, names, no_rename, declared):
-    """Подбирает алиасы, которые реально экономят байты:
+def _plan_names(tokens, *, no_rename, declared, local_names, global_refs,
+                rename_globals: bool, use_aliases: bool):
+    """Планирует короткие имена одним проходом, как Pony IDE:
 
-    * библиотечные глобали — `local a=math`;
-    * их часто вызываемые члены — `local b=output.setNumber`, после чего
-      `output.setNumber(1, x)` печатается как `b(1,x)`.
-
-    Возвращает `(global_alias, member_alias)`: имя -> алиас и
-    (объект, поле) -> алиас. Объявление алиаса стоит длину выражения плюс
-    `local `, `=` и разделитель, поэтому фильтр — строгая окупаемость.
+    * частые идентификаторы (`local`, параметры, объявленные глобалы) получают
+      самые короткие имена первыми;
+    * библиотечные глобали (`math`, `input`, ...) и их члены
+      (`output.setNumber`, `math.max`) выносятся в алиасы, только если
+      реально экономят байты;
+    * имена, которые останутся в тексте как есть (API, колбэки, внешние
+      глобалы, внешние поля), резервируются, чтобы короткое имя их не затенило.
     """
-    blocked = set(no_rename) | set(declared) | _assigned_names(tokens)
-    member_calls = _member_call_counts(tokens)
-    member_alias: dict[tuple[str, str], str] = {}
-    for (receiver, field), count in sorted(member_calls.items()):
-        if receiver in blocked:
-            continue
-        expr = f"{receiver}.{field}"
-        # Предварительная оценка по одному символу (имена идут a,b,c,...):
-        # нерабочие варианты не должны тратить дефицитные короткие имена.
-        if count * (len(expr) - 1) <= len(expr) + 8:
-            continue
-        short = names.next()
-        if count * (len(expr) - len(short)) > len(expr) + len(short) + 7:
-            member_alias[(receiver, field)] = short
-
+    if rename_globals:
+        protected = set(RESERVED) | set(no_rename) | (set(global_refs) - set(declared))
+    else:
+        protected = set(RESERVED) | set(no_rename) | set(global_refs) | set(declared)
+    names = _ShortNames(protected)
     counts = _reference_counts(tokens)
-    # Обращения, которые станут алиасом члена, приёмник больше не упоминают —
-    # иначе выгода от алиаса самого объекта (`local a=output`) завышается.
-    for (receiver, _field), count in member_calls.items():
-        if (receiver, _field) in member_alias and receiver in counts:
-            counts[receiver] -= count
+
+    renameable = set(local_names)
+    if rename_globals:
+        renameable |= set(declared)
+    renameable -= set(no_rename)
+
+    entities: list[dict] = []
+    for name in renameable:
+        entities.append({"type": "rename", "name": name, "weight": max(counts.get(name, 0), 1)})
+
+    global_candidates = []
+    member_candidates = []
+    if use_aliases:
+        blocked = set(no_rename) | set(declared) | _assigned_names(tokens)
+        member_refs = _member_ref_counts(tokens)
+        for key, count in member_refs.items():
+            receiver, field = key
+            if receiver in blocked:
+                continue
+            expr = f"{receiver}.{field}"
+            # Предварительная оценка по одному символу, чтобы не тратить
+            # дефицитные короткие имена на невыгодные алиасы.
+            if count * (len(expr) - 1) <= len(expr) + 8:
+                continue
+            member_candidates.append({
+                "type": "member_alias", "key": key, "expr": expr,
+                "weight": count, "name": expr,
+            })
+        adjusted = dict(counts)
+        for item in member_candidates:
+            receiver = item["key"][0]
+            if receiver in adjusted:
+                adjusted[receiver] -= item["weight"]
+        for name, count in adjusted.items():
+            if name not in ALIASABLE_GLOBALS or name in blocked or count <= 0:
+                continue
+            if count * (len(name) - 1) <= len(name) + 8:
+                continue
+            global_candidates.append({
+                "type": "global_alias", "name": name, "weight": count,
+            })
+    entities.extend(global_candidates)
+    entities.extend(member_candidates)
+    entities.sort(key=lambda item: (-item["weight"], item["type"], item["name"]))
+
+    for item in entities:
+        item["short"] = names.next()
+
+    rename_map = {item["name"]: item["short"] for item in entities if item["type"] == "rename"}
     global_alias: dict[str, str] = {}
-    for name in sorted(counts, key=lambda item: (-counts[item] * len(item), item)):
-        if name not in ALIASABLE_GLOBALS or name in blocked or counts[name] <= 0:
-            continue
-        if counts[name] * (len(name) - 1) <= len(name) + 8:
-            continue
-        short = names.next()
-        if counts[name] * (len(name) - len(short)) > len(name) + len(short) + 7:
+    for item in global_candidates:
+        name, short = item["name"], item["short"]
+        if item["weight"] * (len(name) - len(short)) > len(name) + len(short) + 7:
             global_alias[name] = short
-    return global_alias, member_alias
+    member_alias: dict[tuple[str, str], str] = {}
+    for item in member_candidates:
+        expr, short = item["expr"], item["short"]
+        if item["weight"] * (len(expr) - len(short)) > len(expr) + len(short) + 7:
+            member_alias[item["key"]] = short
+
+    local_map = {name: rename_map[name] for name in local_names if name in rename_map}
+    if rename_globals:
+        global_map = {name: rename_map[name] for name in declared if name in rename_map}
+    else:
+        global_map = {}
+    return names, local_map, global_map, global_alias, member_alias
 
 
 def _alias_preamble(global_alias, member_alias) -> str:
@@ -509,23 +870,28 @@ class _HardEmitter:
     `_emit_tokens`. Области видимости отслеживаются по блокам Lua (функции,
     циклы for/while, ветки if, блоки do, repeat)."""
 
-    def __init__(self, tokens, globals_map, no_rename, names, alias_map=None, member_alias=None):
+    def __init__(self, tokens, globals_map, no_rename, names, alias_map=None, member_alias=None,
+                 local_map=None):
         self.tokens = tokens
         self.globals_map = globals_map
         self.no_rename = no_rename
         self.names = names
+        # План коротких имён для локальных объявлений (по исходному имени).
+        # Если для имени плана нет — выдаём следующее свободное (например,
+        # в диагностическом проходе, который только собирает имена).
+        self.local_map = local_map if local_map is not None else {}
         # Алиасы библиотечных глобалей (`math` -> `a`) и их членов
-        # (`output.setNumber` -> `b`). В отличие от `globals_map`, поля
-        # алиасированных имён НЕ переименовываются — это чужой API.
+        # (`output.setNumber` -> `b`).
         self.alias_map = alias_map or {}
         self.member_alias = member_alias or {}
-        # Индексы токенов, которые при выводе выбрасываются: `.` и имя поля
-        # в уже заменённом на алиас вызове `recv.field(`.
+        # индекс токена -> что выбросить: `.` и имя поля после замены
+        # `receiver.field` на алиас.
         self.drop: set[int] = set()
         self.scopes = [{}]
         self.block_kinds = []
-        self.field_renames = {}
-        self.pending_field = {}
+        self.declared_locals: set[str] = set()
+        self.global_refs: set[str] = set()
+        self.declared_globals: set[str] = set()
         self.collect_locals = False
         self.func_name_mode = False
         self.pending_local_function = False
@@ -545,36 +911,59 @@ class _HardEmitter:
                 return scope[name]
         return None
 
-    def _next_short(self, name):
+    def _assign_local_name(self, name):
+        self.declared_locals.add(name)
         if name in self.no_rename:
             return name
-        return self.names.next()
+        short = self.local_map.get(name)
+        if short is None:
+            short = self.names.next()
+            self.local_map[name] = short
+        return short
 
     def _declare(self, name) -> str:
-        short = self._next_short(name)
+        short = self._assign_local_name(name)
         self.scopes[-1][name] = short
         return short
 
-    def _schedule_field(self, receiver_orig, field_index):
-        field_name = self.tokens[field_index][1]
-        key = (receiver_orig, field_name)
-        if key not in self.field_renames:
-            self.field_renames[key] = self.names.next()
-        self.pending_field[field_index] = self.field_renames[key]
+    def _is_global_declaration(self, index: int) -> bool:
+        """Объявляет ли токен `index` глобал: `name = ...`, `a, b = ...`,
+        `function name(...)` (не поле и не локальное объявление — те сюда не
+        доходят, их разбирают ветки выше)."""
+        total = len(self.tokens)
+        prev = self.tokens[index - 1] if index else None
+        nxt = self.tokens[index + 1] if index + 1 < total else None
+        if (
+            prev is not None and prev[0] == "name" and prev[1] == "function"
+            and nxt is not None and nxt[0] == "symbol" and nxt[1] == "("
+        ):
+            return True
+        j = index + 1
+        while j < total:
+            kind, token_value, _line = self.tokens[j]
+            if kind == "symbol" and token_value == "=":
+                return True
+            if (
+                kind == "symbol" and token_value == ","
+                and j + 1 < total
+                and self.tokens[j + 1][0] == "name"
+                and self.tokens[j + 1][1] not in KEYWORDS
+            ):
+                j += 2
+                continue
+            return False
+        return False
 
     def _member_alias_at(self, index, receiver):
-        """Короткий алиас для вызова `receiver.field(...)`:
-        `output.setNumber(1, x)` -> `b(1,x)`. Возвращает имя алиаса и помечает
-        токены `.` и `field` на удаление; None — если этот вызов не алиасится
-        (не вызов, другое поле, приёмник затенён локальной переменной)."""
-        if not self.member_alias or index + 3 >= len(self.tokens):
+        """Короткий алиас для `receiver.field` (вызова или ссылки на
+        функцию): `output.setNumber(1, x)` -> `b(1,x)`. Возвращает имя алиаса
+        и помечает `.` и имя поля на удаление; None — если обращение не
+        алиасится или приёмник затенён локальной переменной."""
+        if not self.member_alias or index + 2 >= len(self.tokens):
             return None
         dot = self.tokens[index + 1]
         field = self.tokens[index + 2]
-        call = self.tokens[index + 3]
         if dot[0] != "symbol" or dot[1] != "." or field[0] != "name":
-            return None
-        if call[0] != "symbol" or call[1] != "(":
             return None
         alias = self.member_alias.get((receiver, field[1]))
         if alias is None:
@@ -603,8 +992,6 @@ class _HardEmitter:
 
         # позиция поля — после `.` или `:` (в т.ч. `t.end` — не ключевое слово)
         if index > 0 and self.tokens[index - 1][0] == "symbol" and self.tokens[index - 1][1] in (".", ":"):
-            if index in self.pending_field:
-                return self.pending_field.pop(index)
             return None
 
         if value in KEYWORDS:
@@ -625,21 +1012,18 @@ class _HardEmitter:
                 self.collect_locals = False
             return short
         if self.pending_params is not None:
-            short = self._next_short(value)
+            short = self._assign_local_name(value)
             self.pending_params[value] = short
             return short
         if self.for_vars is not None:
-            short = self._next_short(value)
+            short = self._assign_local_name(value)
             self.for_vars[value] = short
             return short
         if self.constructor and self.constructor[-1]:
             # Имя в начале поля таблицы — ключ только если за ним сразу идёт
             # `=` (`{key = value}`). Иначе это начало выражения-ЗНАЧЕНИЯ
             # (`{x + y}`, `{f(x)}`, `{x.y}`), и его нужно переименовывать как
-            # обычную ссылку: пропущенное переименование оставляло старое имя,
-            # по которому после переименования остальных вхождений оставался
-            # лишь неопределённый глобал. Голый `{x}` защищён отдельно
-            # (`_shorthand_keys` → `no_rename`).
+            # обычную ссылку. Голый `{x}` защищён отдельно (`no_rename`).
             nxt = self.tokens[index + 1] if index + 1 < len(self.tokens) else None
             if nxt is not None and nxt[0] == "symbol" and nxt[1] == "=":
                 return None
@@ -653,18 +1037,16 @@ class _HardEmitter:
             return None
         short = self._local_short(value)
         if short is None:
+            self.global_refs.add(value)
+            if value not in RESERVED and self._is_global_declaration(index):
+                self.declared_globals.add(value)
             member_short = self._member_alias_at(index, value)
             if member_short is not None:
+                if self.constructor:
+                    self.constructor[-1] = False
                 return member_short
-            gshort = self.globals_map.get(value)
-            if gshort is not None:
-                short = gshort
-                nxt = self.tokens[index + 1] if index + 1 < len(self.tokens) else None
-                if nxt and nxt[0] == "symbol" and nxt[1] in (".", ":"):
-                    nxt2 = self.tokens[index + 2] if index + 2 < len(self.tokens) else None
-                    if nxt2 and nxt2[0] == "name":
-                        self._schedule_field(value, index + 2)
-            else:
+            short = self.globals_map.get(value)
+            if short is None:
                 short = self.alias_map.get(value)
         if self.constructor:
             self.constructor[-1] = False
@@ -749,32 +1131,87 @@ class _HardEmitter:
             self.skip_next = True
 
 
-def minify_lua(text: str, *, hard: bool = False, line_breakers: bool = True) -> str:
-    """Сжимает Lua-код. `hard` включает переименование идентификаторов,
-    `line_breakers=False` — склейку в одну строку."""
+def minify_lua(text: str, *, hard: bool = False, line_breakers: bool = True, mode: str | None = None) -> str:
+    """Сжимает Lua-код.
+
+    Режимы (`mode`): `lite` — только пробелы/комментарии (токены не меняются);
+    `conservation` — плюс переименование локальных/параметров, скобки и
+    `.4` (безопасно для нескольких файлов: глобалы и поля не трогаются);
+    `hard` — максимальное сжатие: переименование всех объявленных имён,
+    алиасы библиотек/API и т.п. `hard=True` — сокращение для `mode="hard"`.
+    `line_breakers=False` — склейка в одну строку."""
+    if mode is None:
+        mode = "hard" if hard else "lite"
+    mode = str(mode).strip().lower()
+    if mode in ("hard", "aggressive"):
+        mode = "hard"
+    elif mode in ("conservation", "conservative", "safe"):
+        mode = "conservation"
+    elif mode in ("lite", "light"):
+        mode = "lite"
+    else:
+        raise ValueError(f"unknown minify mode: {mode!r}")
+
     tokens = _significant_tokens(text)
-    if not hard:
+    if mode == "lite":
         return _emit_tokens(tokens, line_breakers, lambda index, kind, value, line: None)
 
-    plain = _minify_hard(tokens, line_breakers, use_aliases=False)
-    aliased = _minify_hard(tokens, line_breakers, use_aliases=True)
+    tokens = _shorten_numbers(tokens)
+    tokens = _strip_redundant_parens(tokens)
+    info = _prepare_name_info(tokens)
+    if mode == "conservation":
+        return _minify_conservation(tokens, line_breakers, info)
+
+    plain = _minify_hard(tokens, line_breakers, use_aliases=False, info=info)
+    aliased = _minify_hard(tokens, line_breakers, use_aliases=True, info=info)
     # Окупаемость алиасов считается по токенам, а затенённые в файле имена
     # могут съесть часть экономии — если с алиасами текст всё же длиннее,
     # отдаём вариант без них (минификатор не должен увеличивать файл).
     return aliased if len(aliased) < len(plain) else plain
 
 
-def _minify_hard(tokens, line_breakers, *, use_aliases: bool) -> str:
-    """Один проход hard-режима: переименование + (опционально) алиасы."""
-    source_names = {value for kind, value, _line in tokens if kind == "name"}
-    names = _ShortNames(source_names)
+def _prepare_name_info(tokens):
+    """Один диагностический проход эмиттера: какие имена объявляются
+    локально, какие — глобально, и какие используются как глобальные
+    (в т.ч. внешние/API)."""
     no_rename = _shorthand_keys(tokens)
-    declared = {name for name in _collect_global_decls(tokens) if name not in no_rename}
-    globals_map = {name: names.next() for name in sorted(declared)}
-    alias_map: dict[str, str] = {}
-    member_alias: dict[tuple[str, str], str] = {}
-    if use_aliases:
-        alias_map, member_alias = _plan_aliases(tokens, names, no_rename, declared)
-    emitter = _HardEmitter(tokens, globals_map, no_rename, names, alias_map, member_alias)
+    probe = _HardEmitter(tokens, {}, no_rename, _ShortNames())
+    _emit_tokens(tokens, False, probe.transform)
+    declared = {name for name in probe.declared_globals if name not in no_rename}
+    return no_rename, declared, probe.declared_locals, probe.global_refs
+
+
+def _minify_conservation(tokens, line_breakers: bool, info) -> str:
+    """Бережный режим: переименовываются только локальные имена/параметры."""
+    no_rename, declared, local_names, global_refs = info
+    names, local_map, global_map, _, _ = _plan_names(
+        tokens,
+        no_rename=no_rename,
+        declared=declared,
+        local_names=local_names,
+        global_refs=global_refs,
+        rename_globals=False,
+        use_aliases=False,
+    )
+    emitter = _HardEmitter(tokens, global_map, no_rename, names, local_map=local_map)
+    return _emit_tokens(tokens, line_breakers, emitter.transform)
+
+
+def _minify_hard(tokens, line_breakers, *, use_aliases: bool, info) -> str:
+    """Один проход hard-режима: переименование + (опционально) алиасы."""
+    no_rename, declared, local_names, global_refs = info
+    names, local_map, global_map, alias_map, member_alias = _plan_names(
+        tokens,
+        no_rename=no_rename,
+        declared=declared,
+        local_names=local_names,
+        global_refs=global_refs,
+        rename_globals=True,
+        use_aliases=use_aliases,
+    )
+    emitter = _HardEmitter(
+        tokens, global_map, no_rename, names,
+        alias_map=alias_map, member_alias=member_alias, local_map=local_map,
+    )
     body = _emit_tokens(tokens, line_breakers, emitter.transform)
     return _alias_preamble(alias_map, member_alias) + body

@@ -12,12 +12,14 @@ from src.ui.lua.lua_syntax_highlighter import LuaSyntaxHighlighter
 # Лимит символов Lua-файла микроконтроллера Stormworks.
 CHAR_LIMIT = 8192
 
-# Режимы сжатия: (ключ перевода, hard, line_breakers).
+# Режимы сжатия: (ключ перевода, mode, line_breakers).
 MINIFY_MODES = (
-    ("editor.minify.lite_keep_breaks", False, True),
-    ("editor.minify.lite_single_line", False, False),
-    ("editor.minify.hard_keep_breaks", True, True),
-    ("editor.minify.hard_single_line", True, False),
+    ("editor.minify.lite_keep_breaks", "lite", True),
+    ("editor.minify.lite_single_line", "lite", False),
+    ("editor.minify.conservation_keep_breaks", "conservation", True),
+    ("editor.minify.conservation_single_line", "conservation", False),
+    ("editor.minify.hard_keep_breaks", "hard", True),
+    ("editor.minify.hard_single_line", "hard", False),
 )
 
 
@@ -82,8 +84,8 @@ class EditorDock(BaseDockWidget):
         self.minify_mode = QComboBox(self.content)
         self.minify_mode.setObjectName("EditorDock_minify_mode")
         self.minify_mode.setToolTip(t("editor.minify_mode_tooltip"))
-        for key, hard, line_breakers in MINIFY_MODES:
-            self.minify_mode.addItem(t(key), (hard, line_breakers))
+        for key, mode, line_breakers in MINIFY_MODES:
+            self.minify_mode.addItem(t(key), (mode, line_breakers))
         self.minify_mode.setCurrentIndex(0)
         controls_row.addWidget(self.minify_mode)
 
@@ -179,7 +181,7 @@ class EditorDock(BaseDockWidget):
             style.polish(self.char_count)
 
     def _minify(self) -> None:
-        hard, line_breakers = self.minify_mode.currentData()
+        mode, line_breakers = self.minify_mode.currentData()
         self.minifyRequested.emit(
-            minify_lua(self.editor.toPlainText(), hard=hard, line_breakers=line_breakers)
+            minify_lua(self.editor.toPlainText(), mode=mode, line_breakers=line_breakers)
         )

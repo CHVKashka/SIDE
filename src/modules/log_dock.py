@@ -94,14 +94,6 @@ class LogDock(BaseDockWidget):
         self.autoscroll_button.toggled.connect(self._on_autoscroll_toggled)
         controls_row.addWidget(self.autoscroll_button)
 
-        controls_row.addWidget(QLabel(t("log.line_limit_label"), self.content))
-        self.limit_spin = QSpinBox(self.content)
-        self.limit_spin.setRange(LINE_LIMIT_MIN, LINE_LIMIT_MAX)
-        self.limit_spin.setValue(DEFAULT_LINE_LIMIT)
-        self.limit_spin.setToolTip(t("log.line_limit_tooltip"))
-        self.limit_spin.valueChanged.connect(self._on_limit_changed)
-        controls_row.addWidget(self.limit_spin)
-
         self.clear_button = QPushButton(t("log.clear"), self.content)
         self.clear_button.setIcon(app_icon("delete"))
         self.clear_button.setToolTip(t("log.clear_tooltip"))
@@ -113,6 +105,14 @@ class LogDock(BaseDockWidget):
         self.clear_on_restart_check.setChecked(self._load_clear_on_restart())
         self.clear_on_restart_check.toggled.connect(self._on_clear_on_restart_toggled)
         controls_row.addWidget(self.clear_on_restart_check)
+
+        controls_row.addWidget(QLabel(t("log.line_limit_label"), self.content))
+        self.limit_spin = QSpinBox(self.content)
+        self.limit_spin.setRange(LINE_LIMIT_MIN, LINE_LIMIT_MAX)
+        self.limit_spin.setValue(DEFAULT_LINE_LIMIT)
+        self.limit_spin.setToolTip(t("log.line_limit_tooltip"))
+        self.limit_spin.valueChanged.connect(self._on_limit_changed)
+        controls_row.addWidget(self.limit_spin)
 
         controls_row.addStretch()
 

@@ -94,7 +94,10 @@ class OutputAPI:
         self._bank.set_bool(channel, value)
 
     def setNumber(self, channel: int, value: object) -> None:
-        self._bank.set_number(channel, value)
+        # В Lua `nil` не является числом, но Stormworks (как lua_tonumber)
+        # записывает в канал 0, а не бросает ошибку: скрипты часто передают
+        # сюда ещё не выбранный id/цель (`output.setNumber(14, selectedTargetID)`).
+        self._bank.set_number(channel, 0.0 if value is None else value)
 
 
 class PropertyAPI:

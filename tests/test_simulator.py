@@ -163,9 +163,16 @@ class TestTick:
         assert simulator.is_loaded is False and errors[0].startswith("main.lua:1: draw")
 
     def test_error_in_python_api_called_from_lua(self):
-        simulator, errors, _ = make_simulator("function onTick() output.setNumber(1, nil) end")
+        simulator, errors, _ = make_simulator("function onTick() output.setNumber(1, 'x') end")
         simulator.tick()
         assert simulator.is_loaded is False and "float" in errors[0]
+
+    def test_output_set_number_with_nil_runs_and_writes_zero(self):
+        simulator, errors, _ = make_simulator("function onTick() output.setNumber(1, nil) end")
+        simulator.tick()
+        assert errors == []
+        assert simulator.is_loaded is True
+        assert simulator.output_bank.get_number(1) == 0.0
 
     def test_screen_commands_do_not_accumulate_between_ticks(self):
         simulator, _, _ = make_simulator("function onDraw() screen.drawRectF(0, 0, 1, 1) end")
